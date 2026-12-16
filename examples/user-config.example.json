@@ -1,0 +1,31 @@
+{
+  "defaultProfile": "quality",
+  "cooldownMinutes": 15,
+  "disabledClis": [],
+  "disabledModels": [],
+  "adapters": {
+    "opencode": {
+      "bin": "opencode",
+      "baseArgs": [
+        "run",
+        "--model", "{model}",
+        "--format", "json"
+      ],
+      "effortFlag": "",
+      "contextFlag": "",
+      "attachFlag": "-f",
+      "positionalPrompt": true,
+      "quotaErrorRegex": "(quota|rate[_ -]?limit|429|credit)"
+    }
+  },
+  "lanes": {
+    "main": {
+      "candidates": [
+        { "cli": "codebuddy", "model": "deepseek-v4.1-flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "DeepSeek-Flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "opencode", "model": "openai/gpt-5-mini", "tier": "low", "reasoningEffort": "high", "contextWindow": "200k" },
+        { "cli": "codearts", "model": "DeepSeek-V4.1-Flash-1017", "tier": "low", "reasoningEffort": "high", "contextWindow": "200k" }
+      ]
+    }
+  }
+}

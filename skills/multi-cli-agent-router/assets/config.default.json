@@ -1,0 +1,166 @@
+{
+  "version": "1.0.0",
+  "cooldownMinutes": 15,
+  "disabledClis": [],
+  "disabledModels": [],
+  "defaultProfile": "quality",
+  "hooks": {
+    "preDispatch": [],
+    "postVerify": []
+  },
+  "profiles": {
+    "quality": {
+      "description": "默认质量优先：严格按各泳道预设顺序派单，遇 429/额度不足自动跨 CLI 顺延",
+      "poolPriority": [],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "budget": {
+      "description": "全平台省分：仅筛选各平台内 free/low 档位，付费模型思考降一档，窗口封顶 200k",
+      "poolPriority": [],
+      "allowedTiers": ["free", "low"],
+      "downgradeEffort": true,
+      "capContext": "200k"
+    },
+    "drain-codearts": {
+      "description": "优先消耗华为 CodeArts 每日赠送/临期积分池",
+      "poolPriority": ["codearts", "codebuddy", "qoder"],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-codebuddy": {
+      "description": "优先消耗腾讯 CodeBuddy 积分池",
+      "poolPriority": ["codebuddy", "qoder", "codearts"],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-qoder": {
+      "description": "优先消耗 Qoder 积分池",
+      "poolPriority": ["qoder", "codebuddy", "codearts"],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    }
+  },
+  "adapters": {
+    "codebuddy": {
+      "bin": "codebuddy",
+      "baseArgs": [
+        "-p", "{prompt}",
+        "--model", "{model}",
+        "-y",
+        "--max-turns", "{maxTurns}",
+        "--disallowedTools", "Bash(git commit:*),Bash(git push:*)",
+        "--output-format", "json"
+      ],
+      "effortFlag": "--reasoning-effort",
+      "contextFlag": "",
+      "attachFlag": "",
+      "positionalPrompt": false,
+      "quotaErrorRegex": ""
+    },
+    "qoder": {
+      "bin": "qoder",
+      "baseArgs": [
+        "-p", "{prompt}",
+        "-m", "{model}",
+        "-w", "{workDir}",
+        "--yolo",
+        "--max-turns", "{maxTurns}",
+        "--disallowed-tools", "Bash(git commit:*),Bash(git push:*)",
+        "-o", "json"
+      ],
+      "effortFlag": "--reasoning-effort",
+      "contextFlag": "",
+      "attachFlag": "--attachment",
+      "positionalPrompt": false,
+      "quotaErrorRegex": ""
+    },
+    "codearts": {
+      "bin": "codearts",
+      "baseArgs": [
+        "run",
+        "--model", "{model}",
+        "--format", "json"
+      ],
+      "effortFlag": "--variant",
+      "contextFlag": "",
+      "attachFlag": "-f",
+      "positionalPrompt": true,
+      "quotaErrorRegex": ""
+    }
+  },
+  "lanes": {
+    "scout": {
+      "description": "零成本/低分只读侦察、提代码坐标、压万行编译日志与机械样板改码（严禁复杂逻辑）",
+      "maxTurns": 15,
+      "candidates": [
+        { "cli": "codebuddy", "model": "hy4flash-free", "tier": "free", "reasoningEffort": "high", "contextWindow": "1m" },
+        { "cli": "codebuddy", "model": "hy4flash", "tier": "low", "reasoningEffort": "low", "contextWindow": "400k" },
+        { "cli": "codearts", "model": "OpenPangu-2.1-Pro", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "Qwen3.8-Flash", "tier": "low", "reasoningEffort": "low", "contextWindow": "400k" }
+      ]
+    },
+    "main": {
+      "description": "85% 全能编码与外部首选 Debug 主力（1214 扛日常与排错；回退 CA 1017 时禁接复杂 Debug）",
+      "maxTurns": 25,
+      "candidates": [
+        { "cli": "codebuddy", "model": "deepseek-v4.1-flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "DeepSeek-Flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codearts", "model": "DeepSeek-V4.1-Flash-1017", "tier": "low", "reasoningEffort": "high", "contextWindow": "200k" }
+      ]
+    },
+    "heavy-build": {
+      "description": "从零构筑、科学计算、动画交互与视频重型开发（禁派 Metal 底层任务）",
+      "maxTurns": 40,
+      "candidates": [
+        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "Step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codebuddy", "model": "minimax-m4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codebuddy", "model": "step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" }
+      ]
+    },
+    "ui-layout": {
+      "description": "前端布局与页面还原主力（国产以 M4 布局最优，极难界面直接升指挥层 Opus 5.5）",
+      "maxTurns": 30,
+      "candidates": [
+        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "Step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codebuddy", "model": "minimax-m4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "Qwen4-Max", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" }
+      ]
+    },
+    "data-opt": {
+      "description": "数据处理、Rust 工程与常规性能调优（严禁用于前端布局；深度优化直交 Hydrogen/Neon）",
+      "maxTurns": 30,
+      "candidates": [
+        { "cli": "codebuddy", "model": "deepseek-v4.1-flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codearts", "model": "DeepSeek-V4.1-Flash-1017", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "codebuddy", "model": "hy4std", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "DeepSeek-Flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" }
+      ]
+    },
+    "flash-video": {
+      "description": "操作录屏/截图 Bug 初诊、图表解析与低分批量单测",
+      "maxTurns": 20,
+      "candidates": [
+        { "cli": "codebuddy", "model": "minimax-m3.1-flash", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" },
+        { "cli": "codearts", "model": "GLM-5.3-Flash", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" },
+        { "cli": "codebuddy", "model": "glm-5.3-flash", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" },
+        { "cli": "qoder", "model": "Qwen3.8-Flash", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" }
+      ]
+    },
+    "multimodal": {
+      "description": "原生音频+视频全模态特种兵（仅含音频输入时异步调用）",
+      "maxTurns": 15,
+      "candidates": [
+        { "cli": "qoder", "model": "MiMo-V2.6-Pro", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" },
+        { "cli": "codebuddy", "model": "mimo-v2.6-pro", "tier": "low", "reasoningEffort": "medium", "contextWindow": "200k" }
+      ]
+    }
+  }
+}

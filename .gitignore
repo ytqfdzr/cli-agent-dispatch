@@ -1,0 +1,15 @@
+# Dependencies & OS
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Local specs, worktrees & runtime logs
+.specs/
+wt-*/
+*.jsonl
+*cooldown*.json
+
+# Local secrets & env
+.env
+.env.*
+!.env.example

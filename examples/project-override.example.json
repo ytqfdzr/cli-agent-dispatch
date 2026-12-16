@@ -1,0 +1,22 @@
+{
+  "defaultProfile": "drain-codearts",
+  "hooks": {
+    "preDispatch": [
+      "node -e \"const b = require('node:child_process').execSync('git rev-parse --abbrev-ref HEAD',{encoding:'utf8'}).trim(); if (b === 'main' || b === 'master') { console.error('禁止在 main/master 分支直接派单，请切换至独立 worktree 分支'); process.exit(1); }\""
+    ],
+    "postVerify": [
+      "npm test"
+    ]
+  },
+  "lanes": {
+    "docs-sync": {
+      "description": "项目专属泳道：同步 API 文档与示例代码（仅允许修改 docs/ 与 examples/）",
+      "maxTurns": 15,
+      "candidates": [
+        { "cli": "codebuddy", "model": "hy4flash-free", "tier": "free", "reasoningEffort": "high", "contextWindow": "1m" },
+        { "cli": "codearts", "model": "OpenPangu-2.1-Pro", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "qoder", "model": "Qwen3.8-Flash", "tier": "low", "reasoningEffort": "low", "contextWindow": "400k" }
+      ]
+    }
+  }
+}

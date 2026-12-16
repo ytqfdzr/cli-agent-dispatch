@@ -1,0 +1,26 @@
+{
+  "name": "multi-cli-agent-router",
+  "version": "1.0.0",
+  "description": "Zero-dependency, extensible multi-CLI coding agent router skill for Antigravity, CodeBuddy, Qoder, Huawei CodeArts, and custom CLIs",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "agent-router": "./skills/multi-cli-agent-router/scripts/dispatch.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "doctor": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --doctor",
+    "lanes": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --list-lanes"
+  },
+  "keywords": [
+    "agent-skill",
+    "multi-agent",
+    "cli-router",
+    "antigravity",
+    "codebuddy",
+    "qoder",
+    "codearts"
+  ]
+}

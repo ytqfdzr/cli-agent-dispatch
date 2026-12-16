@@ -1,0 +1,51 @@
+# Profiles 策略与 Hooks 门禁说明
+
+## 1. `--profile` 配额池策略
+
+不同 CLI 平台的积分体系不可直接按倍率换算，因此 `multi-cli-agent-router` 统一使用**平台内档位（`free` / `low` / `mid` / `high`）**与 **`profiles`** 组合调度：
+
+| Profile | 适用场景 | 筛选与排序行为 | 思考/窗口调节 |
+| :--- | :--- | :--- | :--- |
+| `quality`（默认） | 日常主力开发与排错 | 严格遵循各泳道预设顺序，遇额度/环境故障跨 CLI 顺延 | 保持候选默认 `reasoningEffort` 与 `contextWindow` |
+| `budget` | 常规小改与全平台省分 | 仅保留 `free`/`low` 档位候选，按 `free -> low` 排序（若泳道全为 `mid` 则自动保留原列表） | 非 `free` 模型思考降一档（`high -> medium` 等），窗口封顶 `200k`；`free` 模型保持原配置不降档 |
+| `drain-codearts` | 优先消耗华为 CodeArts 每日/临期积分池 | 候选按 `codearts -> codebuddy -> qoder` 优先排序 | 保持候选默认参数 |
+| `drain-codebuddy` | 优先消耗腾讯 CodeBuddy 积分池 | 候选按 `codebuddy -> qoder -> codearts` 优先排序 | 保持候选默认参数 |
+| `drain-qoder` | 优先消耗 Qoder 积分池 | 候选按 `qoder -> codebuddy -> codearts` 优先排序 | 保持候选默认参数 |
+
+> 命令行显式传入 `--effort` 或 `--context` 时，优先级高于 Profile 的自动降档/封顶规则。
+
+### 自定义 Profile
+
+可在 `~/.agent-router.json` 或 `.specs/router.config.json` 中新增或覆盖 `profiles.<name>`：
+
+```json
+{
+  "profiles": {
+    "budget-codearts": {
+      "description": "优先消耗 CodeArts 且仅允许 free/low 档位",
+      "poolPriority": ["codearts", "codebuddy", "qoder"],
+      "allowedTiers": ["free", "low"],
+      "downgradeEffort": true,
+      "capContext": "200k"
+    }
+  }
+}
+```
+
+## 2. Hooks 门禁机制与退出码
+
+可在项目 `.specs/router.config.json` 中配置 `hooks.preDispatch` 与 `hooks.postVerify`（支持字符串或命令数组，按顺序在 `workDir` 下通过 Shell 执行；参考 `examples/project-override.example.json`）：
+
+- **`hooks.preDispatch`**：在调用任何外部 CLI 之前执行。典型用途是拦截 `main`/`master` 分支直接改码、检查工作区依赖是否就绪。任一命令返回非 0 时立即终止派单，**退出码为 `23`**。
+- **`hooks.postVerify`**：在外部 CLI 返回退出码 `0` 后立即在本地执行。典型用途是自动运行单元测试、类型检查或 Lint，防止外部模型口头宣称“已通过”。任一命令返回非 0 时判定验收失败并记录指标，**退出码为 `24`**（不会自动切换到下一个候选，避免脏工作区被二次覆盖）。
+
+### 退出码速查
+
+| 退出码 | 含义 |
+| :--- | :--- |
+| `0` | 执行成功（或 `--doctor` / `--list-lanes` / `--dry-run` 正常结束） |
+| `1` | 参数错误、SPEC 文件缺失、无可用候选模型，或外部 CLI 改码后报错退出 |
+| `23` | `hooks.preDispatch` 门禁校验失败，已阻止派单 |
+| `24` | 外部 CLI 返回 0，但本地 `hooks.postVerify` 验收校验失败 |
+
+> 调试或紧急场景可通过 `--skip-hooks` 临时跳过 `preDispatch` 与 `postVerify`；通过 `--no-cooldown` 临时忽略 15 分钟冷却缓存。
