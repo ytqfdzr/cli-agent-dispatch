@@ -70,6 +70,7 @@ description: 可扩展多 CLI 纯代码多 Agent 协同路由技能 (Antigravity
 
 4. **双验证、熔断升级与指挥官提交**:
    - **绝不轻信自报通过**: 指挥官亲自重跑验收命令核对真实退出码，并审 `git diff`。10 行内小修直接人工或派 `scout`/`main` 收口。
+   - **派发完成报告必须附带模型型号**: 外部 Worker 交付及指挥官汇总 SPEC 派发结果时，必须在报告中明确列出**实际执行使用的 CLI 与模型型号**（即 `[Dispatch Summary]` 中的 `ExecutedBy=<cli>:<model>` / `Model=<model>`，以及 `effort`、`context` 与是否发生回退）。
    - **熔断升级路线**: `main (1214)` 3 次熔断 -> `heavy-build (M4 / Step-5)` 异构试探 1 轮 -> 仍失败直接交 Antigravity `Gemini 4 Hydrogen (high)` -> 极端死锁或 Metal 底层终极交 `Claude Opus 5.5`。
    - **提交权归指挥官**: 全部验收通过后由指挥官或人工执行 `git commit`。
 

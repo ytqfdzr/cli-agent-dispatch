@@ -9,6 +9,7 @@ const {
   deepMerge,
   selectCandidates,
   resolveTuning,
+  buildPrompt,
   buildAdapterCommand,
   runHooks,
 } = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
@@ -137,4 +138,15 @@ test("runHooks returns true on passing commands and false on failing commands", 
   const failCmd = `${JSON.stringify(process.execPath)} -e "process.exit(1)"`;
   assert.equal(runHooks([passCmd], process.cwd(), "preDispatch"), true);
   assert.equal(runHooks([passCmd, failCmd], process.cwd(), "postVerify"), false);
+});
+
+test("buildPrompt requires reporting the executed model identifier", () => {
+  const prompt = buildPrompt("/repo/.specs/T1-demo.md", 25, {
+    cli: "codebuddy",
+    model: "deepseek-v4.1-flash",
+  });
+  assert.ok(prompt.includes("/repo/.specs/T1-demo.md"));
+  assert.ok(prompt.includes("maxTurns (25)"));
+  assert.ok(prompt.includes("codebuddy:deepseek-v4.1-flash"));
+  assert.ok(prompt.includes("模型型号"));
 });

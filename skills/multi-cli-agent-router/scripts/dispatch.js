@@ -139,6 +139,16 @@ function resolveTuning(candidate, profile, opts) {
   return { effort, context };
 }
 
+function buildPrompt(specPath, maxTurns, candidate) {
+  const modelTag = candidate ? `${candidate.cli}:${candidate.model}` : "<cli>:<model>";
+  return [
+    `严格按照任务书 ${specPath} 执行开发与验收。`,
+    `铁律: 1. 严禁修改只读参考文件与越界文件; 2. 严禁执行 git commit 或 git push;`,
+    `3. 累计编译或测试失败达 3 次立即停手输出堆栈; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）;`,
+    `5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`,
+  ].join("\n");
+}
+
 function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
   const { effort, context } = resolveTuning(candidate, profile, opts);
   const interpolate = (str) =>
@@ -294,19 +304,13 @@ function main() {
     process.exit(1);
   }
 
-  const prompt = [
-    `严格按照任务书 ${specPath} 执行开发与验收。`,
-    `铁律: 1. 严禁修改只读参考文件与越界文件; 2. 严禁执行 git commit 或 git push;`,
-    `3. 累计编译或测试失败达 3 次立即停手输出堆栈; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md;`,
-    `5. 完成后必须运行 SPEC 中的验收命令，原样贴出完整终端输出与退出码，回复保持精简。`,
-  ].join("\n");
-
   console.error(`[Dispatch] Profile=${profileName} | Lane=${opts.lane} | Layers=${loadedFrom.length}`);
 
   if (opts.dryRun) {
     console.log(`[Dry-Run] 泳道=${opts.lane} | 策略=${profileName} | 回退链 (${queue.length} 级):`);
     queue.forEach((c, idx) => {
       const adapter = cfg.adapters[c.cli];
+      const prompt = buildPrompt(specPath, maxTurns, c);
       const { cmd, args, effort, context } = buildAdapterCommand(
         c,
         adapter,
@@ -333,6 +337,7 @@ function main() {
     const candidate = queue[i];
     const adapter = cfg.adapters[candidate.cli];
     const key = `${candidate.cli}:${candidate.model}`;
+    const prompt = buildPrompt(specPath, maxTurns, candidate);
     const { cmd, args, effort, context } = buildAdapterCommand(
       candidate,
       adapter,
@@ -376,11 +381,11 @@ function main() {
         verifyFailed: !verifyOk,
       });
       if (!verifyOk) {
-        console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key}`);
+        console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}`);
         process.exit(24);
       }
       console.error(
-        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Effort=${effort} | Context=${context} | Duration=${durationSec}s`
+        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s`
       );
       process.exit(0);
     }
@@ -415,7 +420,7 @@ function main() {
       dirtyChanged: !noFilesModified,
     });
     console.error(
-      `\n[Dispatch Summary] FAILED (exit=${res.status ?? 1}) | ExecutedBy=${key} | DirtyChanged=${!noFilesModified}`
+      `\n[Dispatch Summary] FAILED (exit=${res.status ?? 1}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}`
     );
     process.exit(res.status ?? 1);
   }
@@ -430,6 +435,7 @@ module.exports = {
   loadMergedConfig,
   selectCandidates,
   resolveTuning,
+  buildPrompt,
   buildAdapterCommand,
   parseArgs,
   runHooks,
