@@ -91,6 +91,20 @@
       "attachFlag": "-f",
       "positionalPrompt": true,
       "quotaErrorRegex": ""
+    },
+    "doubao": {
+      "bin": "doubao",
+      "baseArgs": [
+        "-C", "{workDir}",
+        "-p", "{prompt}",
+        "--model", "{model}",
+        "--output-format", "json"
+      ],
+      "effortFlag": "--effort",
+      "contextFlag": "",
+      "attachFlag": "",
+      "positionalPrompt": false,
+      "quotaErrorRegex": "(quota|rate[_ -]?limit|429|credit|额度|限流)"
     }
   },
   "lanes": {
@@ -110,7 +124,7 @@
       "candidates": [
         { "cli": "codebuddy", "model": "deepseek-v4.1-flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
         { "cli": "qoder", "model": "DeepSeek-Flash", "tier": "low", "reasoningEffort": "high", "contextWindow": "400k" },
-        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "doubao", "model": "person-minimax-m4-highspeed", "tier": "mid", "reasoningEffort": "high" },
         { "cli": "codearts", "model": "DeepSeek-V4.1-Flash-1017", "tier": "low", "reasoningEffort": "high", "contextWindow": "200k" }
       ]
     },
@@ -118,9 +132,8 @@
       "description": "从零构筑、科学计算、动画交互与视频重型开发（禁派 Metal 底层任务）",
       "maxTurns": 40,
       "candidates": [
-        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "doubao", "model": "person-minimax-m4-highspeed", "tier": "mid", "reasoningEffort": "high" },
         { "cli": "qoder", "model": "Step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
-        { "cli": "codebuddy", "model": "minimax-m4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
         { "cli": "codebuddy", "model": "step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" }
       ]
     },
@@ -128,9 +141,8 @@
       "description": "前端布局与页面还原主力（国产以 M4 布局最优，极难界面直接升指挥层 Opus 5.5）",
       "maxTurns": 30,
       "candidates": [
-        { "cli": "qoder", "model": "MiniMax-M4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
+        { "cli": "doubao", "model": "person-minimax-m4-highspeed", "tier": "mid", "reasoningEffort": "high" },
         { "cli": "qoder", "model": "Step-5", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
-        { "cli": "codebuddy", "model": "minimax-m4", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" },
         { "cli": "qoder", "model": "Qwen4-Max", "tier": "mid", "reasoningEffort": "high", "contextWindow": "400k" }
       ]
     },

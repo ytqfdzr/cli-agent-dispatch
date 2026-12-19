@@ -30,7 +30,7 @@ description: 可扩展多 CLI 纯代码多 Agent 协同路由技能 (Antigravity
 - **Gemini 4 Neon (一级主指挥，日常 `high` / 攻坚 `xhigh`)**: 负责全局架构规划、长上下文拆 SPEC、动画/建模把关与深度性能优化 (`Optimization Perfect`)。单任务开新会话，窗口上限 512K。
 - **Claude Opus 5.5 (一级王牌裁判，`high` / `max`)**: 负责压缩上下文 (不超过 256K) 后的核心 `git diff` 终审、极端 Debug (`6/A`)、Metal/GPU 底层 (`6/A`)、顶尖科学算法、复杂 UI Layout 兜底与独立池接力。
 - **Gemini 4 Hydrogen (二级平替 & 一级救火官，`high`)**: Neon/Opus 额度紧张时的第一顺位次级指挥; 也是外部国产模型触发 3 次熔断后的第一级闭源救火手 (Debug 与 Optimization 全面压制国产且成本极低)。
-- **纯外部平替 (`DeepSeek-V4.1-Flash-1214` + `MiniMax-M4`)**: 仅当 Antigravity 全部额度池耗尽时启用，由 `1214` 承担拆解与排错、由 `MiniMax-M4` 承担重型构筑与布局，严格依赖本地测试命令与人工 `git diff` 把关。
+- **纯外部平替 (`DeepSeek-V4.1-Flash-1214` + Doubao CLI `MiniMax M4 高速版`)**: 仅当 Antigravity 全部额度池耗尽时启用，由 `1214` 承担拆解与排错、由豆包 CLI 的 M4 高速版承担重型构筑与布局，严格依赖本地测试命令与人工 `git diff` 把关。
 
 ### 2. 外部执行层 (默认 7 泳道，跨平台不直接比倍率)
 
@@ -39,9 +39,9 @@ description: 可扩展多 CLI 纯代码多 Agent 协同路由技能 (Antigravity
 | 泳道 (`--lane`) | 核心职责 | 默认主力组合 (以 `--list-lanes` 实时输出为准) |
 | :--- | :--- | :--- |
 | `scout` | 零成本/低分只读侦察、提代码坐标、压万行编译日志、补注释/Lint/Mock (严禁复杂逻辑) | CB `hy4flash-free` (`free`) / CB `hy4flash` / CA `OpenPangu-2.1-Pro` / QD `Qwen3.8-Flash` |
-| `main` | 85% 全能编码与外部首选 Debug 主力 (回退 CA `1017` 时严禁接复杂 Debug) | CB & QD `DeepSeek-V4.1-Flash (1214)` -> QD `MiniMax-M4` -> CA `DeepSeek-V4.1-Flash-1017` |
-| `heavy-build` | 从零构筑、科学计算、动画交互与视频重型开发 (禁派 Metal 底层任务; `Step-5` 须写死验收清单) | QD & CB `MiniMax-M4` / `Step-5` |
-| `ui-layout` | 前端布局与页面还原主力 (国产以 M4 布局最优; 极难界面直接升指挥层 `Opus 5.5`) | QD `MiniMax-M4` / `Step-5` -> CB `minimax-m4` -> QD `Qwen4-Max` |
+| `main` | 85% 全能编码与外部首选 Debug 主力 (回退 CA `1017` 时严禁接复杂 Debug) | CB & QD `DeepSeek-V4.1-Flash (1214)` -> Doubao CLI `MiniMax M4 高速版` -> CA `DeepSeek-V4.1-Flash-1017` |
+| `heavy-build` | 从零构筑、科学计算、动画交互与视频重型开发 (禁派 Metal 底层任务; `Step-5` 须写死验收清单) | Doubao CLI `MiniMax M4 高速版` / QD & CB `Step-5` |
+| `ui-layout` | 前端布局与页面还原主力 (Doubao CLI `MiniMax M4 高速版`; 极难界面直接升指挥层 `Opus 5.5`) | Doubao CLI `MiniMax M4 高速版` / QD `Step-5` -> QD `Qwen4-Max` |
 | `data-opt` | 数据处理、Rust 工程 (`1017` 强项) 与常规性能调优 (`hy4std` 严禁碰前端布局) | CB `1214` -> CA `1017` -> CB `hy4std` -> QD `1214` |
 | `flash-video` | 操作录屏/截图 Bug 初诊、图表解析与低分批量单测 | CB `minimax-m3.1-flash` / CA & CB `GLM-5.3-Flash` / QD `Qwen3.8-Flash` |
 | `multimodal` | 原生音频+视频全模态特种兵 (速度慢，仅异步调用) | QD / CB `MiMo-V2.6-Pro` |

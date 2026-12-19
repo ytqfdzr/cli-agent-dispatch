@@ -20,7 +20,7 @@ const defaultCfg = JSON.parse(
   )
 );
 
-test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profiles", () => {
+test("default config defines exactly the 7 core lanes, 4 adapters, and 5 profiles", () => {
   assert.deepEqual(Object.keys(defaultCfg.lanes), [
     "scout",
     "main",
@@ -30,7 +30,7 @@ test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profile
     "flash-video",
     "multimodal",
   ]);
-  assert.deepEqual(Object.keys(defaultCfg.adapters), ["codebuddy", "qoder", "codearts"]);
+  assert.deepEqual(Object.keys(defaultCfg.adapters), ["codebuddy", "qoder", "codearts", "doubao"]);
   assert.deepEqual(Object.keys(defaultCfg.profiles), [
     "quality",
     "budget",
@@ -130,6 +130,31 @@ test("buildAdapterCommand interpolates baseArgs and attachments for qoder", () =
   assert.ok(res.args.includes("/repo"));
   assert.ok(res.args.includes("--attachment"));
   assert.ok(res.args.includes(path.resolve("./clip.mp4")));
+});
+
+test("MiniMax M4 candidates use Doubao's high-speed model and native effort flag", () => {
+  const m4Candidates = ["main", "heavy-build", "ui-layout"]
+    .flatMap((lane) => defaultCfg.lanes[lane].candidates)
+    .filter((candidate) => candidate.model.toLowerCase().includes("minimax-m4"));
+
+  assert.ok(m4Candidates.length > 0);
+  assert.ok(m4Candidates.every((candidate) =>
+    candidate.cli === "doubao" && candidate.model === "person-minimax-m4-highspeed"
+  ));
+
+  const res = buildAdapterCommand(
+    m4Candidates[0],
+    defaultCfg.adapters.doubao,
+    { prompt: "RUN_SPEC", workDir: "/repo", maxTurns: 40 },
+    { attachments: [] },
+    defaultCfg.profiles.quality
+  );
+  assert.equal(res.cmd, "doubao");
+  assert.deepEqual(res.args.slice(0, 8), [
+    "-C", "/repo", "-p", "RUN_SPEC", "--model", "person-minimax-m4-highspeed",
+    "--output-format", "json"
+  ]);
+  assert.ok(res.args.includes("--effort"));
 });
 
 test("runHooks returns true on passing commands and false on failing commands", () => {

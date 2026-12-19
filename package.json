@@ -1,7 +1,7 @@
 {
   "name": "multi-cli-agent-router",
   "version": "1.0.0",
-  "description": "Zero-dependency, extensible multi-CLI coding agent router skill for Antigravity, CodeBuddy, Qoder, Huawei CodeArts, and custom CLIs",
+  "description": "Zero-dependency, extensible multi-CLI coding agent router skill for Antigravity, CodeBuddy, Qoder, Huawei CodeArts, Doubao, and custom CLIs",
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"
@@ -21,6 +21,7 @@
     "antigravity",
     "codebuddy",
     "qoder",
-    "codearts"
+    "codearts",
+    "doubao"
   ]
 }

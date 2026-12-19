@@ -116,7 +116,7 @@ multi-cli-agent-router/
 在归位文件后，必须检查 `SKILL.md`、`config.default.json`、`dispatch.js`、`tests/dispatch.test.js` 四者完全一致：
 
 1. **7 条核心泳道一致**：`scout`、`main`、`heavy-build`、`ui-layout`、`data-opt`、`flash-video`、`multimodal`（不再保留旧版 `ultra-heavy` 或 `visual-strict` 作为主力执行泳道；`Kimi-K3.1-Pro` 与 `GLM-5.4` 移出主力链）。
-2. **三 CLI 适配器一致**：`codebuddy`、`qoder`、`codearts`，不使用跨平台倍率数字比价，统一使用平台内 `tier`（`free` / `low` / `mid` / `high`）与 `profiles`（`quality`、`budget`、`drain-codearts`、`drain-codebuddy`、`drain-qoder`）。
+2. **CLI 适配器一致**：`codebuddy`、`qoder`、`codearts`、`doubao`，不使用跨平台倍率数字比价，统一使用平台内 `tier`（`free` / `low` / `mid` / `high`）与 `profiles`（`quality`、`budget`、`drain-codearts`、`drain-codebuddy`、`drain-qoder`）。
 3. **指挥层降级链一致**：Antigravity 一级双池 `Gemini 4 Neon`（规划/优化 `Perfect`）+ `Claude Opus 5.5`（终审/Debug `6/A`/Metal `6/A`）；二级平替 `Gemini 4 Hydrogen (high)`（外部熔断后第一级 Debug/优化救火官）；纯外部平替 `DeepSeek-V4.1-Flash-1214` + `MiniMax-M4`。
 4. **跨平台兼容**：`dispatch.js` 零第三方依赖，在 Windows PowerShell 与 Linux/macOS Bash 下均可直接运行 `node ./skills/multi-cli-agent-router/scripts/dispatch.js`。
 
