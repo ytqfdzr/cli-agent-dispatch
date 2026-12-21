@@ -3,23 +3,74 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
 const {
   deepMerge,
+  resolveExtendsPath,
+  loadConfigFileWithExtends,
+  loadMergedConfig,
+  printLanes,
+  resolveAdapterModel,
+  resolveEffectivePlatformPriority,
+  expandLaneCandidates,
+  getCooldownExpiry,
+  loadCooldowns,
+  saveCooldown,
   selectCandidates,
   resolveTuning,
   buildPrompt,
   buildAdapterCommand,
   runHooks,
+  parseArgs,
+  resolveSpawnSpec,
+  escapeCmdArg,
+  getGitDirtySnapshot,
+  isPseudoSuccessError,
 } = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
 
-const defaultCfg = JSON.parse(
+const frameworkCfg = JSON.parse(
   fs.readFileSync(
     path.resolve(__dirname, "../skills/multi-cli-agent-router/assets/config.default.json"),
     "utf8"
   )
 );
+const presetCfg = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "../presets/default.preset.json"), "utf8")
+);
+const defaultCfg = deepMerge(frameworkCfg, presetCfg);
+
+function captureLogs(fn) {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...args) => lines.push(args.join(" "));
+  try {
+    fn();
+  } finally {
+    console.log = orig;
+  }
+  return lines.join("\n");
+}
+
+test("framework config default is a clean pure-framework skeleton", () => {
+  assert.equal(frameworkCfg.version, "2.0.0");
+  assert.equal(frameworkCfg.cooldownMinutes, 15);
+  assert.equal(frameworkCfg.timeoutMinutes, 30);
+  assert.equal(frameworkCfg.defaultProfile, "quality");
+  assert.deepEqual(frameworkCfg.disabledClis, []);
+  assert.deepEqual(frameworkCfg.disabledModels, []);
+  assert.deepEqual(frameworkCfg.defaultCliPriority, []);
+  assert.deepEqual(frameworkCfg.cliPriority, []);
+  assert.deepEqual(frameworkCfg.commanderHints, []);
+  assert.deepEqual(frameworkCfg.hooks, { preDispatch: [], postVerify: [] });
+  assert.deepEqual(Object.keys(frameworkCfg.models), []);
+  assert.deepEqual(Object.keys(frameworkCfg.adapters), []);
+  assert.deepEqual(Object.keys(frameworkCfg.lanes), []);
+  assert.deepEqual(Object.keys(frameworkCfg.profiles), ["quality", "budget"]);
+  assert.equal(frameworkCfg.meta, undefined);
+});
 
 test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profiles", () => {
   assert.deepEqual(Object.keys(defaultCfg.lanes), [
@@ -39,10 +90,25 @@ test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profile
     "drain-codebuddy",
     "drain-qoder",
   ]);
+  assert.deepEqual(defaultCfg.defaultCliPriority, ["codebuddy", "qoder", "codearts"]);
+  assert.equal(defaultCfg.timeoutMinutes, 30);
+  assert.equal(Object.keys(defaultCfg.models).length, 13);
+  for (const [name, model] of Object.entries(defaultCfg.models)) {
+    assert.ok(model.description, `model ${name} has description`);
+    assert.ok(["free", "low", "mid", "high"].includes(model.tier), `model ${name} has valid tier`);
+    assert.ok(model.reasoningEffort, `model ${name} has reasoningEffort`);
+    assert.ok(model.contextWindow, `model ${name} has contextWindow`);
+  }
   for (const [laneName, lane] of Object.entries(defaultCfg.lanes)) {
-    assert.ok(Array.isArray(lane.candidates) && lane.candidates.length > 0, `${laneName} has candidates`);
-    for (const c of lane.candidates) {
+    const expanded = expandLaneCandidates(lane, defaultCfg);
+    assert.ok(expanded.length > 0, `${laneName} expands to candidates`);
+    for (const c of expanded) {
       assert.ok(defaultCfg.adapters[c.cli], `${laneName} references valid adapter ${c.cli}`);
+      assert.ok(typeof c.model === "string" && c.model.length > 0, `${laneName} has resolved model`);
+      assert.ok(
+        typeof c.logicalModel === "string" && c.logicalModel.length > 0,
+        `${laneName} has logicalModel`
+      );
       assert.ok(["free", "low", "mid", "high"].includes(c.tier), `${laneName}:${c.model} has valid tier`);
     }
   }
@@ -149,4 +215,675 @@ test("buildPrompt requires reporting the executed model identifier", () => {
   assert.ok(prompt.includes("maxTurns (25)"));
   assert.ok(prompt.includes("codebuddy:deepseek-v4.1-flash"));
   assert.ok(prompt.includes("模型型号"));
+});
+
+test("buildPrompt returns a single line without CR/LF", () => {
+  const prompt = buildPrompt("/repo/.specs/T1-demo.md", 25, {
+    cli: "codebuddy",
+    model: "deepseek-v4.1-flash",
+  });
+  assert.ok(!prompt.includes("\n"));
+  assert.ok(!prompt.includes("\r"));
+  assert.equal(prompt.split("\n").length, 1);
+});
+
+test("escapeCmdArg normalizes newlines and quotes/escapes unsafe characters", () => {
+  assert.equal(escapeCmdArg("plain-arg"), "plain-arg");
+  assert.equal(escapeCmdArg("line1\r\nline2"), '"line1 line2"');
+  assert.equal(escapeCmdArg("a b"), '"a b"');
+  assert.equal(escapeCmdArg("a&b"), '"a&b"');
+  assert.equal(escapeCmdArg('say "hi"'), '"say \\"hi\\""');
+  assert.equal(escapeCmdArg("100%"), '"100%%"');
+});
+
+test("resolveSpawnSpec uses no shell on non-win32 platforms", () => {
+  const args = ["-p", "hello world"];
+  const spec = resolveSpawnSpec("codebuddy", args, "linux", () => "/usr/bin/codebuddy");
+  assert.deepEqual(spec, { cmd: "codebuddy", args, shell: false });
+});
+
+test("resolveSpawnSpec on win32 resolves .exe to direct spawn without shell", () => {
+  const args = ["-p", "a & b"];
+  const spec = resolveSpawnSpec("codebuddy", args, "win32", () => "C:\\bin\\codebuddy.EXE");
+  assert.deepEqual(spec, { cmd: "C:\\bin\\codebuddy.EXE", args, shell: false });
+});
+
+test("resolveSpawnSpec on win32 escapes args and uses shell for .cmd", () => {
+  const args = ["-p", "hello & world", "100%"];
+  const spec = resolveSpawnSpec("codebuddy", args, "win32", () => "C:\\bin\\codebuddy.cmd");
+  assert.equal(spec.cmd, "codebuddy");
+  assert.equal(spec.shell, true);
+  assert.deepEqual(spec.args, ["-p", '"hello & world"', '"100%%"']);
+});
+
+test("resolveSpawnSpec on win32 uses existing path directly", () => {
+  const exe = path.join(os.tmpdir(), `router-test-${Date.now()}.exe`);
+  fs.writeFileSync(exe, "");
+  try {
+    const spec = resolveSpawnSpec(exe, ["a b"], "win32", () => {
+      throw new Error("should not call resolver");
+    });
+    assert.equal(spec.cmd, path.resolve(exe));
+    assert.equal(spec.shell, false);
+  } finally {
+    fs.rmSync(exe, { force: true });
+  }
+});
+
+test("getGitDirtySnapshot detects content change of an already modified tracked file", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-git-test-"));
+  const git = (args) =>
+    spawnSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    });
+  try {
+    git(["init"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    const file = path.join(dir, "tracked.txt");
+    fs.writeFileSync(file, "v1\n", "utf8");
+    git(["add", "tracked.txt"]);
+    git(["commit", "-m", "init"]);
+
+    fs.writeFileSync(file, "v2\n", "utf8");
+    const status = git(["status", "--porcelain"]);
+    assert.match(status.stdout, /^ ?M tracked\.txt/m);
+    const snap1 = getGitDirtySnapshot(dir);
+    assert.ok(snap1 && typeof snap1 === "string");
+
+    fs.writeFileSync(file, "v3 changed\n", "utf8");
+    const snap2 = getGitDirtySnapshot(dir);
+    assert.ok(snap2 && typeof snap2 === "string");
+    assert.notEqual(snap1, snap2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("getGitDirtySnapshot returns null outside a git repository", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-nogit-test-"));
+  try {
+    assert.equal(getGitDirtySnapshot(dir), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseArgs rejects unknown flags, missing values, and invalid turns", () => {
+  assert.throws(() => parseArgs(["--proflie", "quality"]), /未知参数/);
+  assert.throws(() => parseArgs(["unexpected"]), /未知参数/);
+  assert.throws(() => parseArgs(["--lane"]), /缺少值/);
+  assert.throws(() => parseArgs(["--lane", "--spec", "x.md"]), /缺少值/);
+  assert.throws(() => parseArgs(["--turns", "abc"]), /正整数/);
+  assert.throws(() => parseArgs(["--turns", "0"]), /正整数/);
+  assert.throws(() => parseArgs(["--turns", "-3"]), /正整数/);
+  assert.deepEqual(parseArgs(["--lane", "main", "--turns", "12", "--dry-run"]), {
+    attachments: [],
+    lane: "main",
+    turnsOverride: 12,
+    dryRun: true,
+  });
+});
+
+test("resolveAdapterModel merges catalog defaults, platform overrides, and rename mappings", () => {
+  const cfg = {
+    models: {
+      "alias-model": { tier: "low", reasoningEffort: "high", contextWindow: "400k" },
+    },
+    adapters: {
+      p1: { models: { "alias-model": { id: "Real-Model", contextWindow: "200k" } } },
+      p2: { models: { "alias-model": null } },
+    },
+  };
+  const renamed = resolveAdapterModel("alias-model", cfg.adapters.p1, cfg.models);
+  assert.equal(renamed.logicalModel, "alias-model");
+  assert.equal(renamed.model, "Real-Model");
+  assert.equal(renamed.resolvedModel, "Real-Model");
+  assert.equal(renamed.tier, "low");
+  assert.equal(renamed.reasoningEffort, "high");
+  assert.equal(renamed.contextWindow, "200k");
+  assert.equal(renamed.mapped, true);
+
+  const removed = resolveAdapterModel("alias-model", cfg.adapters.p2, cfg.models);
+  assert.equal(removed.mapped, false);
+  assert.equal(removed.model, "alias-model");
+  assert.equal(removed.tier, "low");
+});
+
+test("expandLaneCandidates expands logical models across CLI priority and auto-includes custom CLI", () => {
+  const cfg = {
+    defaultCliPriority: ["codebuddy", "qoder"],
+    models: {
+      alpha: { tier: "low", reasoningEffort: "high", contextWindow: "400k" },
+      beta: { tier: "mid", reasoningEffort: "high", contextWindow: "400k" },
+    },
+    adapters: {
+      codebuddy: { models: { alpha: "Alpha-CB", beta: "Beta-CB" } },
+      qoder: { models: { alpha: "Alpha-Q" } },
+      custom: { models: { alpha: "Alpha-Custom" } },
+    },
+    lanes: {
+      main: {
+        cliPriority: ["qoder", "codebuddy"],
+        candidates: ["alpha", { model: "beta", contextWindow: "200k" }],
+      },
+    },
+  };
+  const expanded = expandLaneCandidates(cfg.lanes.main, cfg);
+  assert.deepEqual(
+    expanded.map((c) => [c.cli, c.logicalModel, c.model]),
+    [
+      ["qoder", "alpha", "Alpha-Q"],
+      ["codebuddy", "alpha", "Alpha-CB"],
+      ["custom", "alpha", "Alpha-Custom"],
+      ["codebuddy", "beta", "Beta-CB"],
+    ]
+  );
+  assert.equal(expanded[1].tier, "low");
+  assert.equal(expanded[3].tier, "mid");
+  assert.equal(expanded[3].contextWindow, "200k");
+});
+
+test("expandLaneCandidates keeps legacy explicit cli candidates compatible", () => {
+  const cfg = {
+    models: { renamed: { tier: "low", reasoningEffort: "high", contextWindow: "400k" } },
+    adapters: {
+      codebuddy: { models: { renamed: "renamed-real" } },
+    },
+  };
+  const laneCfg = {
+    candidates: [
+      { cli: "codebuddy", model: "renamed", tier: "mid", contextWindow: "200k" },
+      {
+        cli: "codebuddy",
+        model: "Legacy-Model",
+        tier: "mid",
+        reasoningEffort: "high",
+        contextWindow: "400k",
+      },
+    ],
+  };
+  const expanded = expandLaneCandidates(laneCfg, cfg);
+  assert.equal(expanded.length, 2);
+  assert.equal(expanded[0].cli, "codebuddy");
+  assert.equal(expanded[0].logicalModel, "renamed");
+  assert.equal(expanded[0].model, "renamed-real");
+  assert.equal(expanded[0].tier, "mid");
+  assert.equal(expanded[0].contextWindow, "200k");
+  assert.equal(expanded[1].model, "Legacy-Model");
+  assert.equal(expanded[1].tier, "mid");
+});
+
+test("selectCandidates matches logical and resolved names for disabledModels and exclude options", () => {
+  const cfg = {
+    defaultCliPriority: ["codebuddy", "qoder"],
+    models: { ds: { tier: "low", reasoningEffort: "high", contextWindow: "400k" } },
+    adapters: {
+      codebuddy: { baseArgs: [], models: { ds: "DeepSeek-Real" } },
+      qoder: { baseArgs: [], models: { ds: "DeepSeek-Q" } },
+    },
+    profiles: { quality: { poolPriority: [], allowedTiers: [] } },
+    lanes: { main: { candidates: ["ds"] } },
+  };
+  const lane = cfg.lanes.main;
+  const byLogical = selectCandidates(lane, { ...cfg, disabledModels: ["ds"] }, { attachments: [] }, {});
+  assert.equal(byLogical.queue.length, 0);
+
+  const byResolved = selectCandidates(
+    lane,
+    cfg,
+    { attachments: [], excludeModels: ["DeepSeek-Real"] },
+    {}
+  );
+  assert.deepEqual(byResolved.queue.map((c) => c.cli), ["qoder"]);
+
+  const byPrefixedLogical = selectCandidates(
+    lane,
+    cfg,
+    { attachments: [], excludeModels: ["qoder:ds"] },
+    {}
+  );
+  assert.deepEqual(byPrefixedLogical.queue.map((c) => c.cli), ["codebuddy"]);
+
+  const byExcludeCli = selectCandidates(lane, cfg, { attachments: [], excludeClis: ["codebuddy"] }, {});
+  assert.deepEqual(byExcludeCli.queue.map((c) => c.cli), ["qoder"]);
+});
+
+test("platform cooldown blocks all models of a CLI and all-cooled fallback sorts by earliest expiry", () => {
+  const cfg = {
+    defaultCliPriority: ["codebuddy", "qoder"],
+    models: { ds: { tier: "low", reasoningEffort: "high", contextWindow: "400k" } },
+    adapters: {
+      codebuddy: { models: { ds: "DeepSeek-Real" } },
+      qoder: { models: { ds: "DeepSeek-Q" } },
+    },
+    profiles: { quality: { poolPriority: [], allowedTiers: [] } },
+    lanes: { main: { candidates: ["ds"] } },
+  };
+  const lane = cfg.lanes.main;
+  const now = Date.now();
+
+  const partial = selectCandidates(lane, cfg, { attachments: [] }, {
+    "codebuddy:*": now + 60000,
+  });
+  assert.deepEqual(partial.queue.map((c) => c.cli), ["qoder"]);
+
+  const cooldowns = {
+    "codebuddy:*": now + 60000,
+    "qoder:DeepSeek-Q": now + 120000,
+  };
+  const allCooled = selectCandidates(lane, cfg, { attachments: [] }, cooldowns);
+  assert.deepEqual(allCooled.queue.map((c) => c.cli), ["codebuddy", "qoder"]);
+  assert.equal(getCooldownExpiry(allCooled.queue[0], cooldowns), now + 60000);
+  assert.equal(getCooldownExpiry(allCooled.queue[1], cooldowns), now + 120000);
+  assert.equal(getCooldownExpiry({ cli: "qoder", model: "X" }, {}), 0);
+});
+
+test("saveCooldown writes atomically and loadCooldowns drops expired entries", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-cooldown-test-"));
+  const file = path.join(dir, "cooldown.json");
+  try {
+    saveCooldown(file, "codebuddy:*", 60000);
+    saveCooldown(file, "qoder:DeepSeek-Q", 120000);
+    const loaded = loadCooldowns(file);
+    assert.ok(loaded["codebuddy:*"] > Date.now());
+    assert.ok(loaded["qoder:DeepSeek-Q"] > Date.now());
+    assert.deepEqual(fs.readdirSync(dir), ["cooldown.json"]);
+
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        "expired:key": Date.now() - 1000,
+        "live:key": Date.now() + 60000,
+      }),
+      "utf8"
+    );
+    const filtered = loadCooldowns(file);
+    assert.deepEqual(Object.keys(filtered), ["live:key"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseArgs parses and accumulates comma-separated --exclude-cli and --exclude-model", () => {
+  const args = parseArgs([
+    "--lane",
+    "main",
+    "--exclude-cli",
+    "codebuddy,codearts",
+    "--exclude-cli",
+    "qoder",
+    "--exclude-model",
+    "deepseek-flash-1214, codebuddy:deepseek-v4.1-flash",
+    "--exclude-model",
+    "minimax-m4",
+  ]);
+  assert.deepEqual(args.excludeClis, ["codebuddy", "codearts", "qoder"]);
+  assert.deepEqual(args.excludeModels, [
+    "deepseek-flash-1214",
+    "codebuddy:deepseek-v4.1-flash",
+    "minimax-m4",
+  ]);
+});
+
+test("buildPrompt renders logical->resolved mapping tag when names differ", () => {
+  const prompt = buildPrompt("/repo/.specs/T2.md", 25, {
+    cli: "qoder",
+    logicalModel: "deepseek-flash-1214",
+    model: "DeepSeek-Flash",
+  });
+  assert.ok(prompt.includes("qoder:deepseek-flash-1214->DeepSeek-Flash"));
+});
+
+test("codearts default adapter uses --auto headless flag and non-empty quotaErrorRegex", () => {
+  const codearts = defaultCfg.adapters.codearts;
+  assert.ok(Array.isArray(codearts.baseArgs));
+  assert.ok(codearts.baseArgs.includes("--auto"));
+  assert.equal(typeof codearts.quotaErrorRegex, "string");
+  assert.ok(codearts.quotaErrorRegex.length > 0);
+});
+
+test("isPseudoSuccessError detects auth/quota text on exit 0 unless files were modified", () => {
+  const adapter = defaultCfg.adapters.codearts;
+  const authRes = {
+    status: 0,
+    stdout: "认证失败，没有设置环境变量CODEARTS_CLI_AK/CODEARTS_CLI_SK",
+    stderr: "",
+  };
+  assert.equal(isPseudoSuccessError(authRes, adapter, true), true);
+  assert.equal(isPseudoSuccessError(authRes, adapter, false), false);
+
+  const normalRes = { status: 0, stdout: "OK done", stderr: "" };
+  assert.equal(isPseudoSuccessError(normalRes, adapter, true), false);
+  assert.equal(
+    isPseudoSuccessError({ status: 1, stdout: "认证失败", stderr: "" }, adapter, true),
+    false
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      { status: 0, stdout: "Not Logged In", stderr: "" },
+      { quotaErrorRegex: "Not logged in" },
+      true
+    ),
+    true
+  );
+});
+
+test("resolveExtendsPath expands home paths and tries baseDir, workDir, then home presets dir", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "router-home-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "router-base-"));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "router-work-"));
+  try {
+    fs.writeFileSync(path.join(base, "base.json"), "{}", "utf8");
+    fs.writeFileSync(path.join(work, "work.json"), "{}", "utf8");
+    fs.mkdirSync(path.join(home, ".agent-router", "presets"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".agent-router", "presets", "home.json"), "{}", "utf8");
+
+    assert.equal(resolveExtendsPath("~/x.json", base, work, home), path.resolve(home, "x.json"));
+    assert.equal(resolveExtendsPath("base.json", base, work, home), path.join(base, "base.json"));
+    assert.equal(resolveExtendsPath("work.json", base, work, home), path.join(work, "work.json"));
+    assert.equal(
+      resolveExtendsPath("home.json", base, work, home),
+      path.join(home, ".agent-router", "presets", "home.json")
+    );
+    assert.equal(
+      resolveExtendsPath("missing.json", base, work, home),
+      path.join(base, "missing.json")
+    );
+  } finally {
+    for (const dir of [home, base, work]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extends single file inherits preset and keeps personal overrides", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "router-home-"));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "router-work-"));
+  try {
+    const basePreset = {
+      meta: { name: "base-preset", version: "1.0.0" },
+      commanderHints: ["hint-from-base"],
+      models: { alpha: { tier: "low", reasoningEffort: "high", contextWindow: "400k" } },
+      adapters: {
+        maincli: {
+          bin: "maincli",
+          baseArgs: [],
+          models: { alpha: "Base-Alpha" },
+        },
+      },
+      lanes: { main: { candidates: ["alpha"] } },
+    };
+    fs.writeFileSync(
+      path.join(work, "base.preset.json"),
+      JSON.stringify(basePreset, null, 2),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(home, ".agent-router.json"),
+      JSON.stringify({
+        extends: "base.preset.json",
+        disabledClis: ["legacy"],
+        adapters: { maincli: { models: { alpha: "Personal-Alpha" } } },
+      }),
+      "utf8"
+    );
+
+    const { cfg, loadedFrom } = loadMergedConfig(work, null, { homeDir: home });
+    assert.deepEqual(cfg.disabledClis, ["legacy"]);
+    assert.equal(cfg.adapters.maincli.models.alpha, "Personal-Alpha");
+    assert.equal(cfg.meta.name, "base-preset");
+    assert.deepEqual(Object.keys(cfg.lanes), ["main"]);
+    assert.ok(loadedFrom.some((f) => f.endsWith("base.preset.json")));
+    assert.ok(loadedFrom.some((f) => f.endsWith(".agent-router.json")));
+  } finally {
+    for (const dir of [home, work]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extends array merges multiple presets with later packages overriding earlier ones", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "router-work-"));
+  try {
+    fs.writeFileSync(
+      path.join(work, "p1.json"),
+      JSON.stringify({
+        meta: { name: "p1", version: "1.0.0" },
+        models: { alpha: { tier: "low" } },
+        lanes: { main: { description: "from-p1", candidates: ["alpha"] } },
+        commanderHints: ["p1-hint"],
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(work, "p2.json"),
+      JSON.stringify({
+        meta: { name: "p2", version: "2.0.0" },
+        models: { alpha: { tier: "mid" } },
+        lanes: { main: { description: "from-p2" } },
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(work, "child.json"),
+      JSON.stringify({ extends: ["p1.json", "p2.json"], timeoutMinutes: 42 }),
+      "utf8"
+    );
+
+    const loadedFrom = [];
+    const merged = loadConfigFileWithExtends(
+      path.join(work, "child.json"),
+      work,
+      new Set(),
+      loadedFrom
+    );
+    assert.equal(merged.meta.name, "p2");
+    assert.equal(merged.models.alpha.tier, "mid");
+    assert.equal(merged.lanes.main.description, "from-p2");
+    assert.deepEqual(merged.lanes.main.candidates, ["alpha"]);
+    assert.equal(merged.timeoutMinutes, 42);
+    assert.deepEqual(loadedFrom, [
+      path.join(work, "p1.json"),
+      path.join(work, "p2.json"),
+      path.join(work, "child.json"),
+    ]);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("extends detects circular references with a clear error", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "router-cycle-"));
+  try {
+    fs.writeFileSync(path.join(work, "a.json"), JSON.stringify({ extends: "b.json" }), "utf8");
+    fs.writeFileSync(path.join(work, "b.json"), JSON.stringify({ extends: "a.json" }), "utf8");
+    assert.throws(
+      () => loadConfigFileWithExtends(path.join(work, "a.json"), work),
+      /检测到配置文件 extends 循环引用/
+    );
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("parseArgs accumulates --preset and loadMergedConfig loads preset with home override", () => {
+  const args = parseArgs([
+    "--preset",
+    "./presets/default.preset.json",
+    "--preset",
+    "custom.preset.json",
+  ]);
+  assert.deepEqual(args.presets, ["./presets/default.preset.json", "custom.preset.json"]);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "router-home-"));
+  try {
+    fs.writeFileSync(
+      path.join(home, ".agent-router.json"),
+      JSON.stringify({ timeoutMinutes: 45, disabledClis: ["qoder"] }),
+      "utf8"
+    );
+    const repoRoot = path.resolve(__dirname, "..");
+    const { cfg, loadedFrom } = loadMergedConfig(repoRoot, null, {
+      presetPath: "./presets/default.preset.json",
+      homeDir: home,
+    });
+    assert.equal(cfg.meta.name, "default-cn-multi-cli");
+    assert.ok(cfg.lanes.main);
+    assert.equal(cfg.timeoutMinutes, 45);
+    assert.deepEqual(cfg.disabledClis, ["qoder"]);
+    assert.ok(loadedFrom.some((f) => f.endsWith(path.join("presets", "default.preset.json"))));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("printLanes shows import guidance without preset and Active Preset/Commander Hints with preset", () => {
+  const emptyOut = captureLogs(() => printLanes(frameworkCfg, ["framework"]));
+  assert.match(emptyOut, /纯框架模式/);
+  assert.match(emptyOut, /--preset \.\/presets\/default\.preset\.json/);
+  assert.match(emptyOut, /npm run tui/);
+  assert.match(emptyOut, /extends/);
+
+  const presetOut = captureLogs(() => printLanes(defaultCfg, ["framework", "preset"]));
+  assert.match(presetOut, /Active Preset: default-cn-multi-cli/);
+  assert.match(presetOut, /Commander Hints:/);
+  assert.match(presetOut, /常规 85% 编码与外部排错优先走 main/);
+  assert.match(presetOut, /scout/);
+  assert.match(presetOut, /flash-video/);
+});
+
+test("global cfg.cliPriority reorders candidates across platforms and overrides lane cliPriority", () => {
+  const cfg = JSON.parse(JSON.stringify(defaultCfg));
+  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  const { queue } = selectCandidates(
+    cfg.lanes.main,
+    cfg,
+    { profile: "quality", attachments: [] },
+    {}
+  );
+  assert.deepEqual(
+    queue.map((c) => c.cli),
+    ["codearts", "qoder", "qoder", "codebuddy", "codebuddy"]
+  );
+  assert.equal(queue[0].model, "DeepSeek-V4.1-Flash-1017");
+  assert.deepEqual(
+    queue.filter((c) => c.cli === "qoder").map((c) => c.logicalModel),
+    ["deepseek-flash-1214", "minimax-m4"]
+  );
+  assert.deepEqual(
+    queue.filter((c) => c.cli === "codebuddy").map((c) => c.logicalModel),
+    ["deepseek-flash-1214", "minimax-m4"]
+  );
+
+  const expandCfg = {
+    cliPriority: ["custom", "codebuddy"],
+    defaultCliPriority: ["codebuddy", "qoder"],
+    adapters: {
+      codebuddy: { models: { alpha: "Alpha-CB" } },
+      qoder: { models: { alpha: "Alpha-Q" } },
+      custom: { models: { alpha: "Alpha-Custom" } },
+    },
+  };
+  const laneCfg = { cliPriority: ["qoder", "codebuddy"], candidates: ["alpha"] };
+  assert.deepEqual(
+    expandLaneCandidates(laneCfg, expandCfg).map((c) => c.cli),
+    ["custom", "codebuddy", "qoder"]
+  );
+});
+
+test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cfg.cliPriority", () => {
+  const cfg = JSON.parse(JSON.stringify(defaultCfg));
+  cfg.cliPriority = ["qoder", "codebuddy", "codearts"];
+  const drain = cfg.profiles["drain-codearts"];
+
+  assert.deepEqual(
+    resolveEffectivePlatformPriority(cfg, drain, { cliPriority: ["codebuddy"] }),
+    ["codebuddy"]
+  );
+  assert.deepEqual(resolveEffectivePlatformPriority(cfg, drain, {}), [
+    "codearts",
+    "codebuddy",
+    "qoder",
+  ]);
+  assert.deepEqual(resolveEffectivePlatformPriority(cfg, cfg.profiles.quality, {}), [
+    "qoder",
+    "codebuddy",
+    "codearts",
+  ]);
+  assert.deepEqual(resolveEffectivePlatformPriority(cfg, {}, {}), [
+    "qoder",
+    "codebuddy",
+    "codearts",
+  ]);
+
+  const withOpts = selectCandidates(
+    cfg.lanes.main,
+    cfg,
+    { profile: "drain-codearts", cliPriority: ["qoder", "codearts", "codebuddy"], attachments: [] },
+    {}
+  );
+  assert.equal(withOpts.queue[0].cli, "qoder");
+
+  const profileWins = selectCandidates(
+    cfg.lanes.main,
+    cfg,
+    { profile: "drain-codearts", attachments: [] },
+    {}
+  );
+  assert.equal(profileWins.queue[0].cli, "codearts");
+
+  const globalWins = selectCandidates(
+    cfg.lanes.main,
+    cfg,
+    { profile: "quality", attachments: [] },
+    {}
+  );
+  assert.equal(globalWins.queue[0].cli, "qoder");
+
+  const emptyCfg = JSON.parse(JSON.stringify(defaultCfg));
+  assert.deepEqual(resolveEffectivePlatformPriority(emptyCfg, emptyCfg.profiles.quality, {}), []);
+});
+
+test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
+  const cfg = JSON.parse(JSON.stringify(defaultCfg));
+  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  const { queue } = selectCandidates(
+    cfg.lanes.main,
+    cfg,
+    { profile: "budget", attachments: [] },
+    {}
+  );
+  assert.ok(queue.every((c) => c.tier === "free" || c.tier === "low"));
+  assert.deepEqual(queue.map((c) => c.cli), ["codearts", "qoder", "codebuddy"]);
+  assert.equal(queue[0].model, "DeepSeek-V4.1-Flash-1017");
+  assert.ok(queue.every((c) => c.logicalModel !== "minimax-m4"));
+});
+
+test("parseArgs parses --cli-priority and accumulates deduped values across repeats", () => {
+  const args = parseArgs([
+    "--cli-priority",
+    "qoder,codearts",
+    "--cli-priority",
+    "codebuddy,qoder",
+  ]);
+  assert.deepEqual(args.cliPriority, ["qoder", "codearts", "codebuddy"]);
+  assert.throws(() => parseArgs(["--cli-priority"]), /缺少值/);
+  assert.throws(() => parseArgs(["--cli-priority", " , "]), /缺少值/);
+});
+
+test("printLanes prints Global CLI Priority and prioritized chains when cfg.cliPriority is set", () => {
+  const cfg = JSON.parse(JSON.stringify(defaultCfg));
+  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  const out = captureLogs(() => printLanes(cfg, ["framework", "preset"]));
+  assert.ok(out.includes("Global CLI Priority: codearts -> qoder -> codebuddy"));
+  assert.ok(out.includes("codearts:deepseek-flash-1017->DeepSeek-V4.1-Flash-1017[low]"));
+  const lines = out.split("\n");
+  const mainIdx = lines.findIndex((l) => /^\s*- main \(/.test(l));
+  assert.ok(mainIdx >= 0);
+  const chain = lines[mainIdx + 1];
+  const ca = chain.indexOf("codearts:deepseek-flash-1017");
+  const qd = chain.indexOf("qoder:deepseek-flash-1214");
+  const cb = chain.indexOf("codebuddy:deepseek-flash-1214");
+  assert.ok(ca >= 0 && qd > ca && cb > qd);
+  const plainOut = captureLogs(() => printLanes(defaultCfg, ["framework", "preset"]));
+  assert.equal(plainOut.includes("Global CLI Priority:"), false);
 });

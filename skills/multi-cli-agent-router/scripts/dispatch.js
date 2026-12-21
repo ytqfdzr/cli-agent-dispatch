@@ -2,6 +2,7 @@
 "use strict";
 
 const { spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,6 +11,9 @@ const SKILL_DIR = path.resolve(__dirname, "..");
 
 const DEFAULT_QUOTA_RE =
   /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT)/i;
+
+const PLATFORM_COOLDOWN_RE =
+  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in)/i;
 
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
@@ -33,10 +37,89 @@ function deepMerge(base, override) {
   return out;
 }
 
-function loadMergedConfig(workDir, customConfigPath) {
+function resolveExtendsPath(ref, baseDir, workDir, homeDir = os.homedir()) {
+  const raw = String(ref);
+  if (raw === "~" ) return homeDir;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.resolve(homeDir, raw.slice(2));
+  }
+  if (path.isAbsolute(raw)) return path.resolve(raw);
+  const candidates = [
+    path.resolve(baseDir, raw),
+    path.resolve(workDir, raw),
+    path.join(homeDir, ".agent-router", "presets", raw),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return candidates[0];
+}
+
+function loadConfigFileWithExtends(
+  filePath,
+  workDir,
+  visiting = new Set(),
+  loadedFrom = [],
+  homeDir = os.homedir()
+) {
+  const resolved = path.resolve(filePath);
+  if (visiting.has(resolved)) {
+    throw new Error(`检测到配置文件 extends 循环引用: ${resolved}`);
+  }
+  visiting.add(resolved);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    let merged = {};
+    const extendsList = Array.isArray(parsed.extends)
+      ? parsed.extends
+      : typeof parsed.extends === "string"
+        ? [parsed.extends]
+        : [];
+    const baseDir = path.dirname(resolved);
+    for (const ref of extendsList) {
+      if (typeof ref !== "string" || ref.trim().length === 0) continue;
+      const parentPath = resolveExtendsPath(ref, baseDir, workDir, homeDir);
+      const parentCfg = loadConfigFileWithExtends(
+        parentPath,
+        workDir,
+        visiting,
+        loadedFrom,
+        homeDir
+      );
+      merged = deepMerge(merged, parentCfg);
+    }
+    const own = { ...parsed };
+    delete own.extends;
+    merged = deepMerge(merged, own);
+    loadedFrom.push(resolved);
+    return merged;
+  } finally {
+    visiting.delete(resolved);
+  }
+}
+
+function loadMergedConfig(workDir, customConfigPath, opts = {}) {
+  const homeDir = opts.homeDir || os.homedir();
+  const presetInput = opts.presetPath;
+  const presetRefs = Array.isArray(presetInput)
+    ? presetInput
+    : presetInput
+      ? [presetInput]
+      : [];
+  const presetFiles = presetRefs.map((ref) => {
+    const resolved = resolveExtendsPath(ref, workDir, workDir, homeDir);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`未找到定位包/预设文件: ${resolved}`);
+    }
+    return resolved;
+  });
+
   const layers = [
     path.join(SKILL_DIR, "assets", "config.default.json"),
-    path.join(os.homedir(), ".agent-router.json"),
+    ...presetFiles,
+    path.join(homeDir, ".agent-router.json"),
     path.join(workDir, ".specs", "router.config.json"),
     customConfigPath && path.resolve(customConfigPath),
   ].filter(Boolean);
@@ -45,9 +128,8 @@ function loadMergedConfig(workDir, customConfigPath) {
   const loadedFrom = [];
   for (const file of layers) {
     if (fs.existsSync(file)) {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      const parsed = loadConfigFileWithExtends(file, workDir, new Set(), loadedFrom, homeDir);
       merged = deepMerge(merged, parsed);
-      loadedFrom.push(file);
     }
   }
   if (loadedFrom.length === 0) {
@@ -58,41 +140,262 @@ function loadMergedConfig(workDir, customConfigPath) {
 
 function parseArgs(argv) {
   const args = { attachments: [] };
+  const valueFlags = {
+    "--lane": (v) => (args.lane = v),
+    "--spec": (v) => (args.spec = v),
+    "--dir": (v) => (args.dir = v),
+    "--cli": (v) => (args.cliFilter = v),
+    "--profile": (v) => (args.profile = v),
+    "--effort": (v) => (args.effortOverride = v),
+    "--context": (v) => (args.contextOverride = v),
+    "--config": (v) => (args.configPath = v),
+    "--preset": (v) => (args.presets = (args.presets || []).concat(v)),
+    "--cli-priority": (v) => {
+      const items = String(v)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error(`参数 --cli-priority 缺少值`);
+      }
+      const next = Array.isArray(args.cliPriority) ? args.cliPriority.slice() : [];
+      for (const item of items) {
+        if (!next.includes(item)) next.push(item);
+      }
+      args.cliPriority = next;
+    },
+    "--exclude-cli": (v) => {
+      const items = String(v).split(",").map((s) => s.trim()).filter(Boolean);
+      args.excludeClis = (args.excludeClis || []).concat(items);
+    },
+    "--exclude-model": (v) => {
+      const items = String(v).split(",").map((s) => s.trim()).filter(Boolean);
+      args.excludeModels = (args.excludeModels || []).concat(items);
+    },
+    "--attach": (v) => args.attachments.push(v),
+    "--turns": (v) => {
+      const n = Number(v);
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(`参数 --turns 必须为正整数，收到: ${v}`);
+      }
+      args.turnsOverride = n;
+    },
+  };
+  const boolFlags = {
+    "--no-cooldown": () => (args.noCooldown = true),
+    "--skip-hooks": () => (args.skipHooks = true),
+    "--dry-run": () => (args.dryRun = true),
+    "--list-lanes": () => (args.listLanes = true),
+    "--doctor": () => (args.doctor = true),
+  };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
-    if (k === "--lane") args.lane = argv[++i];
-    else if (k === "--spec") args.spec = argv[++i];
-    else if (k === "--dir") args.dir = argv[++i];
-    else if (k === "--cli") args.cliFilter = argv[++i];
-    else if (k === "--profile") args.profile = argv[++i];
-    else if (k === "--effort") args.effortOverride = argv[++i];
-    else if (k === "--context") args.contextOverride = argv[++i];
-    else if (k === "--turns") args.turnsOverride = Number(argv[++i]);
-    else if (k === "--attach") args.attachments.push(argv[++i]);
-    else if (k === "--config") args.configPath = argv[++i];
-    else if (k === "--no-cooldown") args.noCooldown = true;
-    else if (k === "--skip-hooks") args.skipHooks = true;
-    else if (k === "--dry-run") args.dryRun = true;
-    else if (k === "--list-lanes") args.listLanes = true;
-    else if (k === "--doctor") args.doctor = true;
+    if (Object.prototype.hasOwnProperty.call(valueFlags, k)) {
+      const next = argv[i + 1];
+      if (next === undefined || /^--/.test(next)) {
+        throw new Error(`参数 ${k} 缺少值`);
+      }
+      i++;
+      valueFlags[k](next);
+    } else if (Object.prototype.hasOwnProperty.call(boolFlags, k)) {
+      boolFlags[k]();
+    } else {
+      throw new Error(`未知参数: ${k}`);
+    }
   }
   return args;
 }
 
-function selectCandidates(laneCfg, cfg, opts, cooldowns) {
-  const profileName = opts.profile || cfg.defaultProfile || "quality";
-  const profile = (cfg.profiles && cfg.profiles[profileName]) || {};
-  const disabledClis = new Set(cfg.disabledClis || []);
-  const disabledModels = new Set(cfg.disabledModels || []);
-  const adapters = cfg.adapters || {};
+function resolveAdapterModel(modelRef, adapter, modelCatalog = {}) {
+  const entry = adapter && adapter.models ? adapter.models[modelRef] : undefined;
+  const catalogEntry = isPlainObject(modelCatalog) && isPlainObject(modelCatalog[modelRef])
+    ? modelCatalog[modelRef]
+    : {};
+  const baseProps = {
+    tier: catalogEntry.tier,
+    reasoningEffort: catalogEntry.reasoningEffort,
+    contextWindow: catalogEntry.contextWindow,
+  };
+  if (!entry) {
+    return {
+      logicalModel: modelRef,
+      model: modelRef,
+      resolvedModel: modelRef,
+      ...baseProps,
+      mapped: false,
+    };
+  }
+  let resolvedId = modelRef;
+  let platformProps = {};
+  if (typeof entry === "string") {
+    resolvedId = entry;
+  } else if (isPlainObject(entry)) {
+    resolvedId = entry.id || modelRef;
+    platformProps = entry;
+  }
+  const merged = { ...baseProps, ...platformProps };
+  return {
+    logicalModel: modelRef,
+    model: resolvedId,
+    resolvedModel: resolvedId,
+    tier: merged.tier,
+    reasoningEffort: merged.reasoningEffort,
+    contextWindow: merged.contextWindow,
+    mapped: Boolean(entry),
+  };
+}
 
-  let list = [...(laneCfg.candidates || [])].filter((c) => {
+function resolveEffectivePlatformPriority(cfg, profile, opts) {
+  if (Array.isArray(opts && opts.cliPriority) && opts.cliPriority.length > 0) {
+    return opts.cliPriority;
+  }
+  if (Array.isArray(profile && profile.poolPriority) && profile.poolPriority.length > 0) {
+    return profile.poolPriority;
+  }
+  if (Array.isArray(cfg && cfg.cliPriority) && cfg.cliPriority.length > 0) {
+    return cfg.cliPriority;
+  }
+  return [];
+}
+
+function getCliOrder(laneCfg, cfg, effectivePriority) {
+  const adapters = (cfg && cfg.adapters) || {};
+  const declared = Object.keys(adapters);
+  const lanePriority =
+    laneCfg && Array.isArray(laneCfg.cliPriority) && laneCfg.cliPriority.length > 0
+      ? laneCfg.cliPriority
+      : null;
+  const defaultPriority =
+    cfg && Array.isArray(cfg.defaultCliPriority) && cfg.defaultCliPriority.length > 0
+      ? cfg.defaultCliPriority
+      : null;
+  const overridePriority =
+    Array.isArray(effectivePriority) && effectivePriority.length > 0
+      ? effectivePriority
+      : null;
+  const priority = overridePriority || lanePriority || defaultPriority || declared;
+  const order = [];
+  for (const cli of priority) {
+    if (Object.prototype.hasOwnProperty.call(adapters, cli) && !order.includes(cli)) {
+      order.push(cli);
+    }
+  }
+  for (const cli of declared) {
+    if (!order.includes(cli)) order.push(cli);
+  }
+  return order;
+}
+
+function expandLaneCandidates(laneCfg, cfg, opts, profile) {
+  const safeCfg = cfg || {};
+  const adapters = safeCfg.adapters || {};
+  const catalog = safeCfg.models || {};
+  const rawCandidates = Array.isArray(laneCfg && laneCfg.candidates) ? laneCfg.candidates : [];
+  const effectivePriority = resolveEffectivePlatformPriority(safeCfg, profile, opts);
+  const cliOrder = getCliOrder(laneCfg, safeCfg, effectivePriority);
+  const expanded = [];
+
+  const expandLogical = (modelRef, overrides) => {
+    if (typeof modelRef !== "string" || modelRef.length === 0) return;
+    for (const cli of cliOrder) {
+      const adapter = adapters[cli];
+      const modelMap = adapter && isPlainObject(adapter.models) ? adapter.models : null;
+      if (!modelMap) continue;
+      if (!Object.prototype.hasOwnProperty.call(modelMap, modelRef)) continue;
+      const rawEntry = modelMap[modelRef];
+      if (rawEntry === null || rawEntry === undefined) continue;
+      const resolved = resolveAdapterModel(modelRef, adapter, catalog);
+      const item = {
+        cli,
+        logicalModel: modelRef,
+        model: resolved.model,
+        resolvedModel: resolved.model,
+        tier: resolved.tier,
+        reasoningEffort: resolved.reasoningEffort,
+        contextWindow: resolved.contextWindow,
+      };
+      if (isPlainObject(overrides)) {
+        for (const key of ["tier", "reasoningEffort", "contextWindow"]) {
+          if (overrides[key] !== undefined) item[key] = overrides[key];
+        }
+      }
+      expanded.push(item);
+    }
+  };
+
+  for (const raw of rawCandidates) {
+    if (typeof raw === "string") {
+      expandLogical(raw, null);
+      continue;
+    }
+    if (!isPlainObject(raw)) continue;
+    if (!raw.cli) {
+      expandLogical(raw.model, raw);
+      continue;
+    }
+    const adapter = adapters[raw.cli];
+    const resolved = adapter ? resolveAdapterModel(raw.model, adapter, catalog) : null;
+    if (resolved && resolved.mapped) {
+      expanded.push({
+        ...raw,
+        logicalModel: raw.model,
+        model: resolved.model,
+        resolvedModel: resolved.model,
+        tier: raw.tier !== undefined ? raw.tier : resolved.tier,
+        reasoningEffort:
+          raw.reasoningEffort !== undefined ? raw.reasoningEffort : resolved.reasoningEffort,
+        contextWindow:
+          raw.contextWindow !== undefined ? raw.contextWindow : resolved.contextWindow,
+      });
+    } else {
+      expanded.push({
+        ...raw,
+        logicalModel: raw.model,
+        resolvedModel: raw.model,
+      });
+    }
+  }
+
+  const seen = new Set();
+  const deduped = [];
+  for (const c of expanded) {
+    const dedupeKey = `${c.cli}:${c.model}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    deduped.push(c);
+  }
+  return deduped;
+}
+
+function getCooldownExpiry(candidate, cooldowns) {
+  if (!candidate || !cooldowns) return 0;
+  const platformExp = Number(cooldowns[`${candidate.cli}:*`]) || 0;
+  const modelExp = Number(cooldowns[`${candidate.cli}:${candidate.model}`]) || 0;
+  return Math.max(platformExp, modelExp);
+}
+
+function selectCandidates(laneCfg, cfg, opts, cooldowns) {
+  const safeOpts = opts || {};
+  const safeCfg = cfg || {};
+  const profileName = safeOpts.profile || safeCfg.defaultProfile || "quality";
+  const profile = (safeCfg.profiles && safeCfg.profiles[profileName]) || {};
+  const disabledClis = new Set(safeCfg.disabledClis || []);
+  const disabledModels = new Set(safeCfg.disabledModels || []);
+  const excludeClis = new Set(safeOpts.excludeClis || []);
+  const excludeModels = new Set(safeOpts.excludeModels || []);
+  const adapters = safeCfg.adapters || {};
+
+  const expanded = expandLaneCandidates(laneCfg, safeCfg, safeOpts, profile);
+  let list = expanded.filter((c) => {
     const adapter = adapters[c.cli];
     if (!adapter) return false;
-    if (disabledClis.has(c.cli)) return false;
-    if (disabledModels.has(`${c.cli}:${c.model}`) || disabledModels.has(c.model)) return false;
-    if (opts.cliFilter && c.cli !== opts.cliFilter) return false;
-    if (opts.attachments && opts.attachments.length > 0 && !adapter.attachFlag) return false;
+    if (disabledClis.has(c.cli) || excludeClis.has(c.cli)) return false;
+    if (safeOpts.cliFilter && c.cli !== safeOpts.cliFilter) return false;
+    if (safeOpts.attachments && safeOpts.attachments.length > 0 && !adapter.attachFlag) return false;
+    const modelKeys = [c.logicalModel, c.model];
+    if (c.logicalModel) modelKeys.push(`${c.cli}:${c.logicalModel}`);
+    if (c.model) modelKeys.push(`${c.cli}:${c.model}`);
+    if (modelKeys.some((k) => disabledModels.has(k) || excludeModels.has(k))) return false;
     return true;
   });
 
@@ -102,7 +405,7 @@ function selectCandidates(laneCfg, cfg, opts, cooldowns) {
     if (filtered.length > 0) list = filtered;
   }
 
-  const poolPriority = Array.isArray(profile.poolPriority) ? profile.poolPriority : [];
+  const poolPriority = resolveEffectivePlatformPriority(safeCfg, profile, safeOpts);
   const indexed = list.map((item, idx) => ({ item, idx }));
   indexed.sort((a, b) => {
     if (poolPriority.length > 0) {
@@ -121,8 +424,15 @@ function selectCandidates(laneCfg, cfg, opts, cooldowns) {
   });
 
   const ordered = indexed.map((x) => x.item);
-  const active = ordered.filter((c) => !(cooldowns && cooldowns[`${c.cli}:${c.model}`]));
-  return { queue: active.length > 0 ? active : ordered, profileName, profile };
+  const active = ordered.filter((c) => !(getCooldownExpiry(c, cooldowns) > 0));
+  if (active.length > 0) {
+    return { queue: active, profileName, profile };
+  }
+  const cooled = ordered
+    .map((item, idx) => ({ item, idx, expiry: getCooldownExpiry(item, cooldowns) }))
+    .sort((a, b) => a.expiry - b.expiry || a.idx - b.idx)
+    .map((x) => x.item);
+  return { queue: cooled, profileName, profile };
 }
 
 function resolveTuning(candidate, profile, opts) {
@@ -140,13 +450,14 @@ function resolveTuning(candidate, profile, opts) {
 }
 
 function buildPrompt(specPath, maxTurns, candidate) {
-  const modelTag = candidate ? `${candidate.cli}:${candidate.model}` : "<cli>:<model>";
-  return [
-    `严格按照任务书 ${specPath} 执行开发与验收。`,
-    `铁律: 1. 严禁修改只读参考文件与越界文件; 2. 严禁执行 git commit 或 git push;`,
-    `3. 累计编译或测试失败达 3 次立即停手输出堆栈; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）;`,
-    `5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`,
-  ].join("\n");
+  let modelTag = "<cli>:<model>";
+  if (candidate) {
+    modelTag =
+      candidate.logicalModel && candidate.logicalModel !== candidate.model
+        ? `${candidate.cli}:${candidate.logicalModel}->${candidate.model}`
+        : `${candidate.cli}:${candidate.model}`;
+  }
+  return `严格按照任务书 ${specPath} 执行开发与验收。铁律: 1. 严禁修改只读参考文件与越界文件; 2. 严禁执行 git commit 或 git push; 3. 累计编译或测试失败达 3 次立即停手输出堆栈; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）; 5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`;
 }
 
 function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
@@ -183,12 +494,40 @@ function loadCooldowns(filePath) {
   }
 }
 
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {}
+}
+
 function saveCooldown(filePath, key, ms) {
+  let tmpPath = null;
   try {
     const data = loadCooldowns(filePath);
     data[key] = Date.now() + ms;
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf8");
-  } catch {}
+    tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        tmpPath = null;
+        return;
+      } catch (err) {
+        lastErr = err;
+        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY");
+        if (!retryable || attempt >= 3) throw err;
+        sleepSync(15 * (attempt + 1));
+      }
+    }
+    throw lastErr;
+  } catch {
+    if (tmpPath) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {}
+    }
+  }
 }
 
 function appendMetric(filePath, rec) {
@@ -198,12 +537,61 @@ function appendMetric(filePath, rec) {
 }
 
 function getGitDirtySnapshot(cwd) {
-  const res = spawnSync("git", ["status", "--porcelain"], {
-    cwd,
-    encoding: "utf8",
-    shell: process.platform === "win32",
-  });
-  return res.status === 0 ? res.stdout.trim() : null;
+  const run = (args) =>
+    spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      shell: false,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+  const status = run(["status", "--porcelain"]);
+  if (status.error || status.status !== 0) return null;
+
+  const diffWork = run(["diff"]);
+  const diffStaged = run(["diff", "--cached"]);
+  const diffHead = run(["diff", "HEAD"]);
+  const untracked = run(["ls-files", "--others", "--exclude-standard", "-z"]);
+
+  const hash = crypto.createHash("sha256");
+  hash.update("status\0");
+  hash.update(status.stdout || "");
+  hash.update("\0diff\0");
+  hash.update(diffWork.stdout || "");
+  hash.update("\0staged\0");
+  hash.update(diffStaged.stdout || "");
+  hash.update("\0head\0");
+  hash.update(diffHead.status === 0 ? diffHead.stdout || "" : "");
+  hash.update("\0untracked\0");
+  const files = (untracked.status === 0 && untracked.stdout ? untracked.stdout.split("\0") : [])
+    .filter(Boolean)
+    .sort();
+  for (const rel of files) {
+    let size = -1;
+    let mtimeMs = -1;
+    try {
+      const st = fs.statSync(path.join(cwd, rel));
+      size = st.size;
+      mtimeMs = st.mtimeMs;
+    } catch {}
+    hash.update(`u\0${rel}\0${size}\0${mtimeMs}\0`);
+  }
+  return hash.digest("hex");
+}
+
+function isPseudoSuccessError(res, adapter, noFilesModified) {
+  if (!res || res.status !== 0 || res.error) return false;
+  if (noFilesModified === false) return false;
+  if (adapter && adapter.quotaErrorRegex) {
+    let re = adapter.quotaErrorRegex;
+    if (re instanceof RegExp) {
+      if (!re.flags.includes("i")) re = new RegExp(re.source, re.flags + "i");
+    } else {
+      re = new RegExp(String(re), "i");
+    }
+    const output = `${res.stdout || ""}\n${res.stderr || ""}`;
+    if (re.test(output)) return true;
+  }
+  return false;
 }
 
 function runHooks(commands, cwd, stage) {
@@ -220,21 +608,90 @@ function runHooks(commands, cwd, stage) {
 }
 
 function checkBinExists(bin) {
+  if (bin && fs.existsSync(bin)) {
+    try {
+      if (fs.statSync(bin).isFile()) return path.resolve(bin);
+    } catch {}
+  }
   const checker = process.platform === "win32" ? "where" : "which";
-  const res = spawnSync(checker, [bin], { encoding: "utf8", shell: process.platform === "win32" });
+  const res = spawnSync(checker, [bin], { encoding: "utf8", shell: false });
   return res.status === 0 ? res.stdout.trim().split(/\r?\n/)[0] : null;
+}
+
+function escapeCmdArg(arg) {
+  const s = String(arg).replace(/[\r\n]+/g, " ");
+  if (!/[\s&|<>^()%!"]/.test(s)) return s;
+  const escaped = s.replace(/"/g, '\\"').replace(/%/g, "%%");
+  return `"${escaped}"`;
+}
+
+function resolveSpawnSpec(cmd, args, platform = process.platform, binResolver = checkBinExists) {
+  if (platform !== "win32") {
+    return { cmd, args, shell: false };
+  }
+  let resolvedPath = null;
+  if (cmd && fs.existsSync(cmd)) {
+    resolvedPath = path.resolve(cmd);
+  } else if (typeof binResolver === "function") {
+    resolvedPath = binResolver(cmd);
+  }
+  if (resolvedPath && /\.(exe|com)$/i.test(resolvedPath)) {
+    return { cmd: resolvedPath, args, shell: false };
+  }
+  return { cmd, args: args.map(escapeCmdArg), shell: true };
 }
 
 function printLanes(cfg, loadedFrom) {
   console.log(`Loaded Config Layers:\n  - ${loadedFrom.join("\n  - ")}\n`);
+  if (cfg.meta && cfg.meta.name) {
+    console.log(
+      `Active Preset: ${cfg.meta.name}${cfg.meta.version ? ` (v${cfg.meta.version})` : ""}`
+    );
+    if (cfg.meta.description) console.log(`  ${cfg.meta.description}`);
+    console.log("");
+  }
+  if (Array.isArray(cfg.commanderHints) && cfg.commanderHints.length > 0) {
+    console.log("Commander Hints:");
+    for (const hint of cfg.commanderHints) {
+      console.log(`  - ${hint}`);
+    }
+    console.log("");
+  }
+  const hasGlobalPriority =
+    Array.isArray(cfg.cliPriority) && cfg.cliPriority.length > 0;
+  if (hasGlobalPriority) {
+    console.log(`Global CLI Priority: ${cfg.cliPriority.join(" -> ")}`);
+    console.log("");
+  }
   console.log("Available Profiles:");
   for (const [name, p] of Object.entries(cfg.profiles || {})) {
     console.log(`  - ${name}: ${p.description || ""}`);
   }
+  const lanes = cfg.lanes || {};
+  if (Object.keys(lanes).length === 0) {
+    console.log("\nAvailable Lanes:");
+    console.log("  (无)");
+    console.log(
+      "\n当前为纯框架模式，尚未导入任何模型定位包。请通过以下方式之一导入定位包:\n" +
+        "  - 命令行: --preset ./presets/default.preset.json\n" +
+        "  - 桌面/终端: npm run tui\n" +
+        '  - 个人配置: 在 ~/.agent-router.json 中加入 "extends": "<定位包路径>"'
+    );
+    return;
+  }
   console.log("\nAvailable Lanes:");
-  for (const [name, lane] of Object.entries(cfg.lanes || {})) {
-    const models = (lane.candidates || [])
-      .map((c) => `${c.cli}:${c.model}[${c.tier || "mid"}]`)
+  for (const [name, lane] of Object.entries(lanes)) {
+    const chainCandidates = hasGlobalPriority
+      ? selectCandidates(lane, cfg, {}, {}).queue
+      : expandLaneCandidates(lane, cfg);
+    const models = chainCandidates
+      .map((c) => {
+        const tag =
+          c.logicalModel && c.logicalModel !== c.model
+            ? `${c.cli}:${c.logicalModel}->${c.model}`
+            : `${c.cli}:${c.model}`;
+        return `${tag}[${c.tier || "mid"}]`;
+      })
       .join(" -> ");
     console.log(`  - ${name} (maxTurns=${lane.maxTurns || 25}): ${lane.description || ""}`);
     console.log(`    chain: ${models}`);
@@ -263,9 +720,17 @@ function runDoctor(cfg, loadedFrom) {
 }
 
 function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`参数错误: ${err.message}`);
+    process.exit(1);
+  }
   const workDir = path.resolve(opts.dir || process.cwd());
-  const { cfg, loadedFrom } = loadMergedConfig(workDir, opts.configPath);
+  const { cfg, loadedFrom } = loadMergedConfig(workDir, opts.configPath, {
+    presetPath: opts.presets,
+  });
 
   if (opts.doctor) {
     runDoctor(cfg, loadedFrom);
@@ -279,7 +744,7 @@ function main() {
   const lanes = cfg.lanes || {};
   if (!opts.lane || !lanes[opts.lane] || !opts.spec) {
     console.error(
-      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--attach <文件>] [--dry-run] [--list-lanes] [--doctor]\n" +
+      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--preset <定位包路径>] [--dry-run] [--list-lanes] [--doctor]\n" +
         `可用泳道: ${Object.keys(lanes).join(", ")}`
     );
     process.exit(1);
@@ -318,8 +783,13 @@ function main() {
         opts,
         profile
       );
+      const modelTag =
+        c.logicalModel && c.logicalModel !== c.model
+          ? `${c.cli}:${c.logicalModel}->${c.model}`
+          : `${c.cli}:${c.model}`;
+      const ctxNote = !adapter.contextFlag && context ? "(cli未支持contextFlag)" : "";
       console.log(
-        `  #${idx + 1} [${c.cli}:${c.model} | tier=${c.tier || "mid"} | effort=${effort} | ctx=${context}]: ${cmd} ${args.map((a) => JSON.stringify(a)).join(" ")}`
+        `  #${idx + 1} [${modelTag} | tier=${c.tier || "mid"} | effort=${effort} | ctx=${context}${ctxNote}]: ${cmd} ${args.map((a) => JSON.stringify(a)).join(" ")}`
       );
     });
     process.exit(0);
@@ -332,11 +802,13 @@ function main() {
   }
 
   const primaryModel = `${queue[0].cli}:${queue[0].model}`;
+  const attempts = [];
 
   for (let i = 0; i < queue.length; i++) {
     const candidate = queue[i];
     const adapter = cfg.adapters[candidate.cli];
     const key = `${candidate.cli}:${candidate.model}`;
+    const logicalModel = candidate.logicalModel || candidate.model;
     const prompt = buildPrompt(specPath, maxTurns, candidate);
     const { cmd, args, effort, context } = buildAdapterCommand(
       candidate,
@@ -352,21 +824,45 @@ function main() {
     );
 
     const beforeDirty = getGitDirtySnapshot(workDir);
-    const res = spawnSync(cmd, args, {
+    const spawnSpec = resolveSpawnSpec(cmd, args);
+    const timeoutMs = (laneCfg.timeoutMinutes || cfg.timeoutMinutes || 30) * 60 * 1000;
+    const res = spawnSync(spawnSpec.cmd, spawnSpec.args, {
       cwd: workDir,
       encoding: "utf8",
-      shell: process.platform === "win32",
+      shell: spawnSpec.shell,
+      maxBuffer: 50 * 1024 * 1024,
+      timeout: timeoutMs,
     });
     const durationSec = Math.round((Date.now() - startMs) / 1000);
 
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
+    if (res.error && res.error.code === "ETIMEDOUT") {
+      console.error(
+        `[Dispatch Timeout] ${key} 执行超时（${Math.round(timeoutMs / 60000)} 分钟），已终止。`
+      );
+    }
 
-    if (res.status === 0) {
+    const combined = `${res.error?.message || ""}\n${res.stdout || ""}\n${res.stderr || ""}`;
+    const customRe = adapter.quotaErrorRegex ? new RegExp(adapter.quotaErrorRegex, "i") : null;
+    const afterDirty = getGitDirtySnapshot(workDir);
+    const pseudoNoFilesModified = beforeDirty === null || beforeDirty === afterDirty;
+    const pseudoSuccess = isPseudoSuccessError(res, adapter, pseudoNoFilesModified);
+    const noFilesModified = beforeDirty !== null && beforeDirty === afterDirty;
+
+    if (res.status === 0 && !pseudoSuccess) {
       let verifyOk = true;
       if (!opts.skipHooks && cfg.hooks && cfg.hooks.postVerify) {
         verifyOk = runHooks(cfg.hooks.postVerify, workDir, "postVerify");
       }
+      attempts.push({
+        cli: candidate.cli,
+        logicalModel,
+        model: candidate.model,
+        status: verifyOk ? 0 : 24,
+        durationSec,
+        cooldownKey: null,
+      });
       appendMetric(metricsFile, {
         ts: new Date().toISOString(),
         lane: opts.lane,
@@ -379,6 +875,7 @@ function main() {
         durationSec,
         status: verifyOk ? 0 : 24,
         verifyFailed: !verifyOk,
+        attempts,
       });
       if (!verifyOk) {
         console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}`);
@@ -390,22 +887,55 @@ function main() {
       process.exit(0);
     }
 
-    const combined = `${res.error?.message || ""}\n${res.stdout || ""}\n${res.stderr || ""}`;
-    const customRe = adapter.quotaErrorRegex ? new RegExp(adapter.quotaErrorRegex, "i") : null;
-    const afterDirty = getGitDirtySnapshot(workDir);
-    const noFilesModified = beforeDirty !== null && beforeDirty === afterDirty;
-    const isQuotaOrEnvFail =
+    if (pseudoSuccess) {
+      console.error(
+        `[Dispatch Pseudo-Success] ${key} 伪成功/认证或额度错误：CLI 返回 exit=0 但输出命中认证/额度拦截特征，拒绝进入成功分支。`
+      );
+    }
+
+    const isExplicitEnvFail =
+      pseudoSuccess ||
       Boolean(res.error) ||
       DEFAULT_QUOTA_RE.test(combined) ||
-      (customRe && customRe.test(combined)) ||
-      noFilesModified;
+      Boolean(customRe && customRe.test(combined));
+    const isTimeout = Boolean(res.error && res.error.code === "ETIMEDOUT");
 
-    if (isQuotaOrEnvFail && i < queue.length - 1) {
-      console.error(`[Dispatch Fallback] ${key} 触发额度/套餐/启动故障，记录冷却并切换下一候选...`);
-      saveCooldown(cooldownFile, key, cooldownMs);
+    let shouldFallback = false;
+    if (isExplicitEnvFail) {
+      // 超时但已经修改了文件时，不得视为环境故障切换下一候选
+      shouldFallback = !(isTimeout && !noFilesModified);
+    } else if (noFilesModified && durationSec <= 15) {
+      shouldFallback = true;
+    }
+
+    if (shouldFallback && i < queue.length - 1) {
+      const usePlatformCooldown =
+        res.error?.code === "ENOENT" || PLATFORM_COOLDOWN_RE.test(combined);
+      const cooldownKey = usePlatformCooldown ? `${candidate.cli}:*` : key;
+      console.error(
+        `[Dispatch Fallback] ${key} 触发额度/套餐/启动故障，记录冷却(${cooldownKey})并切换下一候选...`
+      );
+      saveCooldown(cooldownFile, cooldownKey, cooldownMs);
+      attempts.push({
+        cli: candidate.cli,
+        logicalModel,
+        model: candidate.model,
+        status: res.status ?? 1,
+        durationSec,
+        cooldownKey,
+      });
       continue;
     }
 
+    const finalStatus = pseudoSuccess ? 1 : res.status ?? 1;
+    attempts.push({
+      cli: candidate.cli,
+      logicalModel,
+      model: candidate.model,
+      status: finalStatus,
+      durationSec,
+      cooldownKey: null,
+    });
     appendMetric(metricsFile, {
       ts: new Date().toISOString(),
       lane: opts.lane,
@@ -416,13 +946,14 @@ function main() {
       context,
       fallbackCount: i,
       durationSec,
-      status: res.status ?? 1,
+      status: finalStatus,
       dirtyChanged: !noFilesModified,
+      attempts,
     });
     console.error(
-      `\n[Dispatch Summary] FAILED (exit=${res.status ?? 1}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}`
+      `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}`
     );
-    process.exit(res.status ?? 1);
+    process.exit(finalStatus);
   }
 }
 
@@ -432,11 +963,24 @@ if (require.main === module) {
 
 module.exports = {
   deepMerge,
+  resolveExtendsPath,
+  loadConfigFileWithExtends,
   loadMergedConfig,
+  printLanes,
+  resolveAdapterModel,
+  resolveEffectivePlatformPriority,
+  expandLaneCandidates,
+  getCooldownExpiry,
+  loadCooldowns,
+  saveCooldown,
   selectCandidates,
   resolveTuning,
   buildPrompt,
   buildAdapterCommand,
   parseArgs,
   runHooks,
+  resolveSpawnSpec,
+  escapeCmdArg,
+  getGitDirtySnapshot,
+  isPseudoSuccessError,
 };

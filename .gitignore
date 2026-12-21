@@ -5,6 +5,7 @@ Thumbs.db
 
 # Local specs, worktrees & runtime logs
 .specs/
+memory/
 wt-*/
 *.jsonl
 *cooldown*.json

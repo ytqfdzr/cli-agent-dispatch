@@ -1,0 +1,523 @@
+"use strict";
+
+const { spawn, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const {
+  resolveAdapterModel,
+  buildAdapterCommand,
+  resolveSpawnSpec,
+} = require("../../skills/multi-cli-agent-router/scripts/dispatch.js");
+
+const PROBE_PROMPT = "Reply with OK only. Do not modify files or invoke tools.";
+const DEFAULT_PROBE_TIMEOUT_MS = 25000;
+const PRESENCE_TIMEOUT_MS = 5000;
+
+const UNKNOWN_OPTION_RE =
+  /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
+const DEFAULT_QUOTA_RE =
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in)/i;
+const PSEUDO_SUCCESS_RE =
+  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found)/i;
+
+function isStructuredJsonSuccess(stdoutText) {
+  const trimmed = String(stdoutText || "").trim();
+  if (!trimmed || (trimmed[0] !== "[" && trimmed[0] !== "{")) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!isPlainObject(item)) continue;
+      if (item.type === "result") {
+        return item.is_error === false && item.subtype === "success";
+      }
+    }
+  } catch {}
+  return false;
+}
+
+const ADAPTER_PRESETS = {
+  opencode: {
+    key: "opencode",
+    label: "OpenCode",
+    bin: "opencode",
+    baseArgs: ["run", "--model", "{model}", "{prompt}"],
+    effortFlag: "--reasoning-effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "default",
+  },
+  codebuddy: {
+    key: "codebuddy",
+    label: "CodeBuddy",
+    bin: "codebuddy",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "--model",
+      "{model}",
+      "-y",
+      "--max-turns",
+      "{maxTurns}",
+      "--disallowedTools",
+      "Bash(git commit:*),Bash(git push:*)",
+      "--output-format",
+      "json",
+    ],
+    effortFlag: "--effort",
+    contextFlag: "--context-window",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "deepseek-v4.1-flash",
+  },
+  qoder: {
+    key: "qoder",
+    label: "Qoder",
+    bin: "qoder",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "-m",
+      "{model}",
+      "-w",
+      "{workDir}",
+      "--yolo",
+      "--max-turns",
+      "{maxTurns}",
+      "--disallowed-tools",
+      "Bash(git commit:*),Bash(git push:*)",
+      "-o",
+      "json",
+    ],
+    effortFlag: "--reasoning-effort",
+    contextFlag: "--context-window",
+    attachFlag: "--attachment",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "DeepSeek-Flash",
+  },
+  codearts: {
+    key: "codearts",
+    label: "Huawei CodeArts",
+    bin: "codearts",
+    baseArgs: ["run", "--model", "{model}", "--auto", "--format", "json"],
+    effortFlag: "--variant",
+    contextFlag: "",
+    attachFlag: "-f",
+    positionalPrompt: true,
+    quotaErrorRegex: "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
+    sampleModel: "DeepSeek-V4.1-Flash-1017",
+  },
+  claude: {
+    key: "claude",
+    label: "Claude Code",
+    bin: "claude",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "--model",
+      "{model}",
+      "--max-turns",
+      "{maxTurns}",
+      "--output-format",
+      "json",
+    ],
+    effortFlag: "--effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "sonnet",
+  },
+  codex: {
+    key: "codex",
+    label: "Codex CLI",
+    bin: "codex",
+    baseArgs: ["exec", "--model", "{model}", "{prompt}"],
+    effortFlag: "--reasoning-effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "gpt-5-codex",
+  },
+  gemini: {
+    key: "gemini",
+    label: "Gemini CLI",
+    bin: "gemini",
+    baseArgs: ["-p", "{prompt}", "--model", "{model}"],
+    effortFlag: "",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "gemini-2.5-flash",
+  },
+  custom: {
+    key: "custom",
+    label: "自定义 CLI",
+    bin: "custom-cli",
+    baseArgs: ["-p", "{prompt}", "--model", "{model}"],
+    effortFlag: "",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex: "",
+    sampleModel: "default",
+  },
+};
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkCliPresence(bin, opts = {}) {
+  if (!bin || typeof bin !== "string") {
+    return {
+      exists: false,
+      resolvedPath: null,
+      version: "",
+      error: "未提供可执行命令名",
+    };
+  }
+  const versionTimeoutMs = Number.isFinite(opts.timeoutMs)
+    ? opts.timeoutMs
+    : PRESENCE_TIMEOUT_MS;
+
+  let resolvedPath = null;
+  if (fs.existsSync(bin)) {
+    try {
+      if (fs.statSync(bin).isFile()) resolvedPath = path.resolve(bin);
+    } catch {}
+  }
+  if (!resolvedPath) {
+    const checker = process.platform === "win32" ? "where" : "which";
+    const res = spawnSync(checker, [bin], {
+      encoding: "utf8",
+      shell: false,
+      timeout: PRESENCE_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    if (!res.error && res.status === 0 && res.stdout) {
+      const first = res.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (first) resolvedPath = first;
+    }
+  }
+  if (!resolvedPath) {
+    return {
+      exists: false,
+      resolvedPath: null,
+      version: "",
+      error: `未在 PATH 中找到可执行命令: ${bin}`,
+    };
+  }
+
+  let version = "";
+  const ver = spawnSync(resolvedPath, ["--version"], {
+    encoding: "utf8",
+    shell: false,
+    timeout: versionTimeoutMs,
+    windowsHide: true,
+  });
+  if (!ver.error) {
+    const text = `${ver.stdout || ""}\n${ver.stderr || ""}`.trim();
+    if (text) {
+      version =
+        text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find(Boolean) || "";
+    }
+  }
+  return { exists: true, resolvedPath, version, error: null };
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        shell: false,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } catch {}
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    try {
+      child.kill("SIGKILL");
+    } catch {}
+  }
+}
+
+function makeSnippet(text) {
+  const raw = String(text || "")
+    .replace(/\r\n/g, "\n")
+    .trim();
+  if (!raw) return "";
+  const lines = raw.split("\n").filter((line) => line.trim().length > 0);
+  let out = lines.slice(0, 3).join("\n");
+  if (out.length > 300) out = out.slice(-300);
+  return out;
+}
+
+function buildQuotaRegexes(adapter) {
+  const list = [DEFAULT_QUOTA_RE];
+  const custom = adapter && adapter.quotaErrorRegex;
+  if (custom) {
+    if (custom instanceof RegExp) {
+      list.push(custom);
+    } else {
+      try {
+        list.push(new RegExp(String(custom), "i"));
+      } catch {}
+    }
+  }
+  return list;
+}
+
+function formatCommand(cmd, args) {
+  return [cmd, ...(args || [])]
+    .map((part) => String(part))
+    .map((part) => (/\s/.test(part) ? JSON.stringify(part) : part))
+    .join(" ");
+}
+
+async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {}) {
+  const safeAdapter = isPlainObject(adapter) ? adapter : {};
+  const startMs = Date.now();
+  const bin = safeAdapter.bin || adapterName;
+  const presence = checkCliPresence(bin, opts);
+  if (!presence.exists) {
+    return {
+      status: "FAIL",
+      stage: "presence",
+      resolvedPath: null,
+      version: "",
+      commandPreview: "",
+      resolvedModel: "",
+      exitCode: null,
+      timedOut: false,
+      durationMs: 0,
+      stdoutSnippet: "",
+      stderrSnippet: "",
+      reason: presence.error || `未找到可执行命令: ${bin}`,
+    };
+  }
+
+  const models = isPlainObject(safeAdapter.models) ? safeAdapter.models : {};
+  const fallbackModel =
+    Object.keys(models)[0] || safeAdapter.sampleModel || adapterName;
+  const modelRef = probeModel || fallbackModel;
+  const catalog = isPlainObject(opts.modelCatalog)
+    ? opts.modelCatalog
+    : isPlainObject(opts.models)
+      ? opts.models
+      : {};
+  const resolved = resolveAdapterModel(modelRef, safeAdapter, catalog);
+  const resolvedModel = resolved.resolvedModel || resolved.model || modelRef;
+  const candidate = {
+    cli: adapterName,
+    logicalModel: modelRef,
+    model: resolvedModel,
+    resolvedModel,
+    tier: resolved.tier,
+    reasoningEffort: resolved.reasoningEffort,
+    contextWindow: resolved.contextWindow,
+  };
+  const profile = isPlainObject(opts.profile)
+    ? opts.profile
+    : { downgradeEffort: false, capContext: "" };
+
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-router-probe-"));
+  try {
+    const built = buildAdapterCommand(
+      candidate,
+      safeAdapter,
+      { prompt: PROBE_PROMPT, workDir: probeDir, maxTurns: 1 },
+      { attachments: [] },
+      profile
+    );
+    const spawnSpec = resolveSpawnSpec(built.cmd, built.args);
+    const commandPreview = formatCommand(spawnSpec.cmd, spawnSpec.args);
+    const timeoutMs = Number.isFinite(opts.timeoutMs)
+      ? opts.timeoutMs
+      : DEFAULT_PROBE_TIMEOUT_MS;
+    const quotaRegexes = buildQuotaRegexes(safeAdapter);
+
+    return await new Promise((resolve) => {
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      let timedOut = false;
+      let aborted = false;
+      let spawnError = null;
+      let timer = null;
+      let child = null;
+
+      const onAbort = () => {
+        if (settled) return;
+        aborted = true;
+        if (child) {
+          killProcessTree(child);
+          try {
+            child.kill();
+          } catch {}
+        }
+        finish(null);
+      };
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (opts.signal) {
+          try {
+            opts.signal.removeEventListener("abort", onAbort);
+          } catch {}
+        }
+      };
+
+      const finish = (code) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+
+        const exitCode = typeof code === "number" ? code : null;
+        const combined = `${spawnError && spawnError.message ? spawnError.message : ""}\n${stdout}\n${stderr}`;
+        let status;
+        let reason;
+        if (timedOut) {
+          status = "FAIL";
+          reason = `探活超时（${timeoutMs}ms），已强制终止挂起进程`;
+        } else if (aborted) {
+          status = "FAIL";
+          reason = "探活已被中止";
+        } else if (exitCode === 0 && !spawnError) {
+          const customRegexes = quotaRegexes.slice(1);
+          const jsonSuccess = isStructuredJsonSuccess(stdout);
+          const hitPseudo =
+            !jsonSuccess &&
+            (PSEUDO_SUCCESS_RE.test(combined) ||
+              customRegexes.some((re) => re.test(combined)));
+          if (hitPseudo) {
+            status = "WARN";
+            reason =
+              "CLI 返回退出码 0，但输出命中认证/信任/额度拦截特征（伪成功），请检查鉴权或环境配置";
+          } else {
+            status = "PASS";
+            reason = "探活成功，CLI 正常返回";
+          }
+        } else if (
+          UNKNOWN_OPTION_RE.test(combined) ||
+          (spawnError && spawnError.code === "ENOENT")
+        ) {
+          status = "FAIL";
+          reason =
+            spawnError && spawnError.code === "ENOENT"
+              ? `可执行文件不存在 (ENOENT): ${spawnSpec.cmd}`
+              : "CLI 不支持当前参数（未知选项/参数）";
+        } else if (quotaRegexes.some((re) => re.test(combined))) {
+          status = "WARN";
+          reason =
+            "入口连通但命中额度/鉴权/模型限制错误，请更换探活模型或检查账号额度";
+        } else if (spawnError) {
+          status = "FAIL";
+          reason = `启动失败: ${spawnError.message}`;
+        } else {
+          status = "FAIL";
+          reason = `CLI 以非 0 退出码结束: ${exitCode}`;
+        }
+
+        resolve({
+          status,
+          stage: "probe",
+          resolvedPath: presence.resolvedPath,
+          version: presence.version,
+          commandPreview,
+          resolvedModel,
+          exitCode,
+          timedOut,
+          durationMs: Date.now() - startMs,
+          stdoutSnippet: makeSnippet(stdout),
+          stderrSnippet: makeSnippet(stderr),
+          reason,
+        });
+      };
+
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          aborted = true;
+          finish(null);
+          return;
+        }
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      try {
+        child = spawn(spawnSpec.cmd, spawnSpec.args, {
+          cwd: probeDir,
+          stdio: ["ignore", "pipe", "pipe"],
+          shell: spawnSpec.shell,
+          windowsHide: true,
+        });
+      } catch (err) {
+        spawnError = err;
+        finish(null);
+        return;
+      }
+
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killProcessTree(child);
+        try {
+          child.kill();
+        } catch {}
+        finish(null);
+      }, timeoutMs);
+
+      if (child.stdout) {
+        child.stdout.on("data", (chunk) => {
+          if (stdout.length < 1024 * 1024) stdout += chunk.toString();
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on("data", (chunk) => {
+          if (stderr.length < 1024 * 1024) stderr += chunk.toString();
+        });
+      }
+      child.on("error", (err) => {
+        spawnError = err;
+        finish(null);
+      });
+      child.on("close", (code) => {
+        finish(code);
+      });
+    });
+  } finally {
+    try {
+      fs.rmSync(probeDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+module.exports = {
+  ADAPTER_PRESETS,
+  checkCliPresence,
+  killProcessTree,
+  probeAdapterHeadless,
+};

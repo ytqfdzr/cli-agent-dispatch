@@ -6,49 +6,202 @@
 
 ## 核心特性
 
+- **纯框架 Skill 与模型定位包解耦**：`skills/multi-cli-agent-router/` 是不含任何具体模型、平台、泳道的纯调度框架；具体模型定位以单个 `.preset.json` 文件独立分发与导入，按需切换。
 - **零依赖单文件引擎**：仅需 Node.js `>= 18`，开箱即用。
 - **拒绝跨平台盲目比价**：各平台积分换算不透明，统一采用**平台内档位（`free`/`low`/`mid`/`high`）**与 **`--profile` 配额池策略**（如 `quality`、`budget`、`drain-codearts`）调度。
-- **声明式 CLI 适配器**：在 JSON 中声明新 CLI 的命令模板即可接入第 4 个、第 5 个 CLI（如 OpenCode、Codex 等），无需修改 `dispatch.js`。
-- **三级配置深度合并**：`config.default.json`（内置基准）→ `~/.agent-router.json`（个人全局定制）→ `.specs/router.config.json`（单项目局部覆盖）。
+- **声明式 CLI 适配器**：在定位包或用户配置中声明新 CLI 的命令模板即可接入第 4 个、第 5 个 CLI（如 OpenCode、Codex 等），无需修改 `dispatch.js`。
+- **分层配置深度合并**：纯框架基准（`config.default.json`）→ 导入定位包（`extends`，只读底座 `[preset]`）→ 个人增量 `~/.agent-router.json`（`[user]`）→ 单项目覆盖 `.specs/router.config.json`（`[project]`）。
 - **可插拔门禁 Hooks**：支持 `preDispatch`（防主分支误操作）与 `postVerify`（本地跑测试防外部模型谎报通过）。
+- **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、CodeArts 等 `exit=0` 认证/额度伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
+- **零依赖可视化配置台**：`npm run tui` 提供独立于 `skills/` 的终端配置界面（0 额外 Skill Token），涵盖 4 大视图（平台与映射、模型与泳道、策略与冷却、目录信任），支持定位包一键导入/脱敏导出、两阶段无头探活、多 CLI 目录信任批量管理与中/英双语切换。
+
+## 架构：纯框架 Skill + 独立定位包
+
+### 1. 纯框架与模型定位解耦
+
+| 角色 | 位置 | 内容 |
+| :--- | :--- | :--- |
+| **纯框架 Skill** | `skills/multi-cli-agent-router/` | 零硬编码具体模型的调度引擎；`assets/config.default.json` 仅保留 `version`、`cooldownMinutes`、`timeoutMinutes`、空的 `models` / `adapters` / `lanes`，以及基础 `quality` / `budget` 策略与空 `hooks` |
+| **官方默认定位包** | [presets/default.preset.json](presets/default.preset.json) | 仓库自带的国产三 CLI（CodeBuddy / Qoder / Huawei CodeArts）7 泳道模型定位包，含具体模型目录、CLI 模板、泳道与策略 |
+| **用户增量配置** | `~/.agent-router.json` | 个人全局定制：`extends` 指向定位包，以及 `disabledClis`、自定义 `adapters.<name>.bin`、映射与个人策略微调 |
+| **项目级覆盖** | `.specs/router.config.json` | 单项目专属泳道、hooks 与局部覆盖（同样支持 `extends`） |
+
+未导入任何定位包时，路由器处于**纯框架模式**：`--list-lanes` 会提示如何导入定位包，不会报错崩溃。
+
+### 2. 三种导入定位包的方式
+
+1. **个人配置 `extends`（声明式，支持单包或数组叠加）**
+
+   编辑 `~/.agent-router.json`：
+
+   ```json
+   {
+     "extends": "./presets/default.preset.json"
+   }
+   ```
+
+   或叠加多个定位包（后者覆盖前者，适合“通用底座 + 团队补充包”）：
+
+   ```json
+   {
+     "extends": ["./presets/base.preset.json", "./presets/team-extra.preset.json"],
+     "disabledClis": ["qoder"],
+     "adapters": {
+       "codebuddy": { "bin": "C:/tools/codebuddy.cmd" }
+     }
+   }
+   ```
+
+   路径可为相对当前工作目录/配置文件目录的相对路径、绝对路径或 `~/` 路径；也可直接把预设文件放进 `~/.agent-router/presets/`，在 `extends` 中只写文件名。
+
+2. **TUI 一键导入 / 脱敏导出**
+
+   在 `npm run tui` 的 **Tab 3（Profiles & Cooldown）**：
+   - 按 `i` 打开“导入模型定位包”表单：默认预填 `<workDir>/presets/default.preset.json`（存在时），可选 `replace`（替换）或 `append`（数组去重叠加），可选复制到 `~/.agent-router/presets/`。
+   - 按 `x` 打开“导出脱敏定位包”表单：默认输出 `./my-router.preset.json`，可填写名称与描述。导出时会自动剔除 `disabledClis`、`disabledModels`、`hooks`，并把含路径分隔符的 `adapter.bin`（如 `C:\Users\...\codearts.cmd`）还原为纯命令名（如 `codearts`）。
+
+3. **命令行临时指定 `--preset`**
+
+   ```bash
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js \
+     --preset ./presets/default.preset.json --list-lanes
+   ```
+
+   `--preset` 可重复传入多个文件，按传入顺序叠加，且不会改写本地配置文件。
+
+### 3. 导入包（只读底座）与用户包（可写增量）的合并与来源标记
+
+合并顺序与 TUI 来源标记对应关系：
+
+```
+[fw]      纯框架基准 skills/.../assets/config.default.json
+              ↓
+[preset]  导入定位包（~/.agent-router.json 与 .specs/router.config.json 的 extends）
+              ↓
+[user]    ~/.agent-router.json 个人增量（disabledClis、个人 bin、微调等）
+              ↓
+[project] .specs/router.config.json 项目级局部覆盖
+```
+
+| 来源标记 | 含义 | 是否可写 |
+| :--- | :--- | :--- |
+| `[fw]` | 纯框架基准（`config.default.json`） | 只读，随 Skill 升级 |
+| `[preset]` | 已导入的模型定位包（`extends` 解析结果） | 只读底座，只通过导入/切换定位包更新 |
+| `[user]` | `~/.agent-router.json` 中用户显式写入的项 | 可写，由用户或 TUI 增量修改 |
+| `[project]` | `.specs/router.config.json` 中项目级显式覆盖 | 可写，仅作用于当前项目 |
+
+**升级 / 切换定位包不会覆盖本机个人配置**：`extends` 只决定“底座”来源，用户自己的 `disabledClis`、`disabledModels`、自定义 `adapters.<name>.bin` 路径、模型映射与策略微调始终保存在 `~/.agent-router.json` 中并位于定位包之上；TUI 顶部/列表会以 `[preset]`、`[user]`、`[project]`、`[fw]` 区分来源，Tab 3 会显示当前 `Active Preset` 与解析错误提示。
 
 ## 快速开始
 
-### 1. 安装 Skill
-```bash
-npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
-```
-或直接克隆本仓库并将 `skills/multi-cli-agent-router/` 复制到你的全局技能目录（如 `~/.gemini/config/skills/`）。
+### 1. 安装方式（按需二选一）
 
-### 2. 环境体检与查看泳道
+- **方式 A：仅安装纯后端 Skill（最轻量，0 额外文件）**
+  ```bash
+  npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
+  ```
+  或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.gemini/config/skills/`），通过手写 `~/.agent-router.json`（使用 `extends` 导入定位包或直接声明配置）定制。仅装单 Skill 时，使用 `--preset <path>` 或 `~/.agent-router.json` 的 `extends` 引入定位包。
+- **方式 B：安装 Skill + 独立零依赖 TUI 配置台（推荐，0 额外 Skill Token）**
+  ```bash
+  git clone https://github.com/ytqfdzr/cli-agent-dispatch.git
+  cd cli-agent-dispatch
+  npm run tui
+  ```
+  同时按方式 A 安装 `skills/multi-cli-agent-router/` 为 Agent Skill；`tools/` 下的 TUI 独立于 `skills/` 目录，不增加任何 Skill Token，两者共享同一份 `~/.agent-router.json`。在 TUI 的 Tab 3 按 `i` 即可导入 `presets/default.preset.json`。
+
+### 2. 已适配的 CLI 平台
+
+| 类型 | 平台 | 说明 |
+| :--- | :--- | :--- |
+| **内置开箱即用** | **CodeBuddy** / **Qoder** / **Huawei CodeArts（码道）** | 已预置在默认定位包 `presets/default.preset.json` 中：无头命令模板、逻辑模型映射与冷却正则（CodeArts 已含 `--auto` 与伪 `exit=0` 拦截） |
+| **TUI 一键预设** | **OpenCode** / **Claude Code** / **Codex CLI** / **Gemini CLI** / **自定义 CLI** | 在 `npm run tui` 按 `a` 选模板，经“存在性 + 隔离无头探活”两阶段校验后自动写入配置 |
+
+各平台无头参数对比、鉴权变量、目录信任及避坑细节见 [docs/adapters.md](docs/adapters.md)。
+
+### 3. 环境体检与查看泳道
 ```bash
 # 扫描本机已安装的 CLI
 npm run doctor
 
-# 查看当前生效的全部泳道与策略
-npm run lanes
+# 纯框架模式（未导入定位包）会提示导入方式；带官方默认定位包查看全部泳道与策略
+node ./skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --list-lanes
+
+# 启动零依赖 TUI 配置台（加 -- --local 编辑项目级 .specs/router.config.json，支持 --dir / --preset）
+npm run tui
 ```
 
-### 3. 派单示例
+#### TUI 配置台 4 大视图与快捷键
+
+全局快捷键：`1`/`2`/`3`/`4` 或 `Tab` / `Shift+Tab` 切换标签页，`L`/`l` 切换中/英语言，`?` 打开可滚动快捷键帮助，`q` / `Ctrl+C` 退出。
+
+| 视图 | 核心能力与常用快捷键 |
+| :--- | :--- |
+| **Tab 1：平台与映射** | 管理 CLI 适配器：按 `a` 从内置预设（OpenCode / CodeBuddy / Qoder / Huawei CodeArts / Claude Code / Codex CLI / Gemini CLI / 自定义）新增，按 `e` 编辑、`Space` 启停、`d` 删除、`t` 执行两阶段无头探活（存在性 + 隔离无头调用，返回 `PASS`/`WARN`/`FAIL`）、`m` 进入逻辑模型到平台 ID 的映射子视图；按 `j`/`k`（或 `J`/`K`）上移/下移平台优先级、`p` 置顶为 `#1`、`R` 恢复默认 |
+| **Tab 2：模型与泳道** | 按 `M` 在“泳道与候选”和“逻辑模型目录”之间切换，支持增删改泳道与候选、`j`/`k`（或 `J`/`K`）调序、`p` 置顶、单泳道参数覆写（标 `*`），并在底部实时预览生效回退链与过滤/冷却状态 |
+| **Tab 3：策略与冷却** | 按 `Enter` 设为默认策略、`a`/`e` 新建或编辑策略、`c`/`C` 清除单个或全部冷却记录、`i` 一键导入定位包、`x` 导出脱敏定位包 |
+| **Tab 4：目录信任** | 跨 CLI 批量管理工作目录信任，避免无头派单触发“文件夹未被信任”。内置 **7 个驱动**：CodeArts、CodeBuddy、Qoder、Qoder (CN)、Claude Code、Codex（无损 TOML 编辑）、Gemini CLI，并支持自定义适配器声明 `adapters.<name>.trust`（`json-array` / `json-map` / `json-nested-bool`）。自动识别精确信任、父目录继承信任与损坏配置保护；按 `Space` 勾选、`a` 全选/全不选、`e` 修改目标目录、`u` 切上级目录（便于为多个 `git worktree` 统一信任父目录）、`Enter` 批量应用信任、`x` 批量取消信任 |
+
+#### 主题与字形
+
+- 默认主题为 `mono`（无色，仅依靠粗体/反显区分层级）。
+- `--theme dark` 或 `--theme light`（也可写 `--theme=dark`）切换深/浅色配色；非法值会报错退出。
+- `--ascii` 强制 ASCII 字形（框线使用 `+-|`），`--unicode` 强制 Unicode 字形（制表符框线）。
+- 环境变量：`ROUTER_TUI_THEME`（`mono|dark|light`）、`ROUTER_TUI_GLYPHS`（`ascii|unicode`）、`NO_COLOR`（非空时强制 `mono` 无色）。
+- 在中文/日文/韩文（CJK）locale 终端中若出现框线错位或宽字符渲染异常，请使用 `--ascii`（或设置 `ROUTER_TUI_GLYPHS=ascii`）。
+
+#### 语言切换 / Language
+
+- 支持中文 / 英文双语界面（默认中文）。在 TUI 内按 `L`（或 `l`）打开语言切换窗口，选择后立即生效并持久化保存到配置文件的 `tui.lang`，下次启动自动恢复。
+- 也可通过启动参数 `--lang zh|en`（或 `--lang=zh|en`）临时指定界面语言，或设置环境变量 `ROUTER_TUI_LANG` 作为默认语言。
+
+### 4. 派单示例
 ```bash
-# 默认质量优先派单
-node skills/multi-cli-agent-router/scripts/dispatch.js --lane main --spec .specs/T1-auth.md --dir ../wt-T1-auth
+# 默认质量优先派单（如未在 ~/.agent-router.json 中配置 extends，可通过 --preset 指定定位包）
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dir ../wt-T1-auth
 
 # 优先消耗华为 CodeArts 每日/临期积分池
-node skills/multi-cli-agent-router/scripts/dispatch.js --lane main --profile drain-codearts --spec .specs/T1-auth.md
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile drain-codearts --spec .specs/T1-auth.md
 
 # 全平台省分模式（仅选 free/low 档 + 付费模型思考降一档 + 窗口封顶 200k）
-node skills/multi-cli-agent-router/scripts/dispatch.js --lane main --profile budget --spec .specs/T2-crud.md
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile budget --spec .specs/T2-crud.md
+
+# 熔断试探：临时排除指定 CLI 或模型（逗号分隔，可重复传入）
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --exclude-cli codebuddy --exclude-model deepseek-flash-1214
 
 # 干跑预览完整回退链与实际渲染命令
-node skills/multi-cli-agent-router/scripts/dispatch.js --lane main --spec .specs/T1-auth.md --dry-run
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dry-run
 ```
+
+## 调用平台优先顺序 (CLI Platform Priority)
+
+默认按各泳道预设的 `cliPriority` 顺序选择平台；可全局覆盖调用平台的优先顺序，支持 3 种设定方式：
+
+1. **TUI Tab 1（平台与映射）快捷键**：列表第 1 列以 `#1` / `#2` / `#3` 显示当前优先顺序。按 `j` / `k`（或 `J` / `K`）将选中平台上移/下移 1 位，按 `p` 一键置顶为 `#1`，按 `R` 恢复默认按泳道顺序；修改实时写入 `~/.agent-router.json`（`--local` 时写入 `.specs/router.config.json`）并立即反映到 Tab 2 生效预览。
+2. **配置文件 `cliPriority` 数组**：在 `~/.agent-router.json`（或项目级 `.specs/router.config.json`）中设置：
+
+   ```json
+   {
+     "extends": "./presets/default.preset.json",
+     "cliPriority": ["qoder", "codearts", "codebuddy"]
+   }
+   ```
+
+3. **命令行 `--cli-priority <a,b,c>`**：临时覆盖本次派单的平台优先顺序，不修改配置文件：
+
+   ```bash
+   node skills/multi-cli-agent-router/scripts/dispatch.js \
+     --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md \
+     --cli-priority qoder,codearts,codebuddy --dry-run
+   ```
+
+优先级关系（由高到低）：命令行 `--cli-priority` > 非空 `profile.poolPriority`（如 `drain-codearts` 等配额池策略）> 全局配置 `cliPriority` > 各泳道预设 `cliPriority` > 顶层 `defaultCliPriority`。跨平台排序仅调整平台顺序，同一平台内仍保留原有模型顺位（与 `budget` 档位过滤正交生效）。
 
 ## 个人全局与项目级定制
 
-- **屏蔽未安装的 CLI 或接入新 CLI**：在用户目录创建 `~/.agent-router.json`，配置 `disabledClis` 或新增 `adapters.<name>`（参考 `examples/user-config.example.json` 与 `docs/customization.md`）。
-- **单项目专属泳道与防谎报验证**：在项目根目录创建 `.specs/router.config.json` 挂载 `hooks.preDispatch` / `hooks.postVerify`（参考 `examples/project-override.example.json` 与 `docs/hooks-and-profiles.md`）。
-- **项目级指挥官红线**：在项目根目录创建 `.specs/router.rules.md`，指挥官在首次派单前会自动读取并合并（参考 `examples/router.rules.example.md`）。
+- **屏蔽未安装的 CLI、接入新 CLI 或声明自定义目录信任驱动**：在用户目录创建 `~/.agent-router.json`，配置 `disabledClis`、`adapters.<name>`（含可选 `models` 映射与 `trust` 目录信任配置，参考 [examples/user-config.example.json](examples/user-config.example.json) 与 [docs/customization.md](docs/customization.md)）。这些增量位于定位包之上，切换/升级定位包后仍然保留。
+- **单项目专属泳道与防谎报验证**：在项目根目录创建 `.specs/router.config.json` 挂载 `hooks.preDispatch` / `hooks.postVerify`（参考 [examples/project-override.example.json](examples/project-override.example.json) 与 [docs/hooks-and-profiles.md](docs/hooks-and-profiles.md)）。
+- **项目级指挥官红线**：在项目根目录创建 `.specs/router.rules.md`，指挥官在首次派单前会自动读取并合并（参考 [examples/router.rules.example.md](examples/router.rules.example.md)）。
+- **各 CLI 无头参数与避坑细节**：见 [docs/adapters.md](docs/adapters.md)。
 
 ## 安全边界声明
 

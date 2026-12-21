@@ -12,7 +12,8 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "doctor": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --doctor",
-    "lanes": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --list-lanes"
+    "lanes": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --list-lanes",
+    "tui": "node ./tools/tui.js"
   },
   "keywords": [
     "agent-skill",

@@ -1,0 +1,573 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const store = require("../tools/lib/config-store.js");
+const tui = require("../tools/tui.js");
+const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+const dispatch = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
+
+const repoRoot = path.resolve(__dirname, "..");
+const presetDefaultPath = path.join(repoRoot, "presets", "default.preset.json");
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function press(state, str, key) {
+  tui.handleKeypress(state, str, key || { name: str });
+}
+
+function fieldValue(modal, key) {
+  const field = (modal.fields || []).find((f) => f.key === key);
+  return field ? field.value : undefined;
+}
+
+function setFieldValue(modal, key, value) {
+  const field = (modal.fields || []).find((f) => f.key === key);
+  assert.ok(field, `field ${key} exists`);
+  field.value = value;
+}
+
+function submitFormKey(state) {
+  press(state, "s", { name: "s", ctrl: true });
+}
+
+async function waitFor(predicate, timeoutMs = 8000) {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("waitFor timeout");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const COMPARE_KEYS = [
+  "adapters",
+  "models",
+  "lanes",
+  "profiles",
+  "defaultProfile",
+  "disabledClis",
+  "disabledModels",
+];
+
+test("store.loadStore and dispatch.loadMergedConfig merge identically with global, project and --preset", () => {
+  const workDir = makeTempDir("t7-sync-merge-work-");
+  const homeDir = makeTempDir("t7-sync-merge-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    fs.writeFileSync(
+      path.join(homeDir, ".agent-router.json"),
+      JSON.stringify({
+        extends: presetDefaultPath,
+        disabledClis: ["qoder"],
+        disabledModels: ["mimo-v2.6-pro"],
+        defaultProfile: "budget",
+        adapters: {
+          codebuddy: { bin: "codebuddy-custom" },
+        },
+        models: {
+          "deepseek-flash-1214": {
+            description: "global override",
+            tier: "mid",
+            reasoningEffort: "medium",
+            contextWindow: "1m",
+          },
+        },
+        lanes: {
+          scout: { maxTurns: 18 },
+        },
+        profiles: {
+          quality: { description: "global quality override" },
+        },
+      }),
+      "utf8"
+    );
+    fs.mkdirSync(path.join(workDir, ".specs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, ".specs", "router.config.json"),
+      JSON.stringify({
+        disabledModels: ["glm-5.3-flash"],
+        adapters: {
+          qoder: { bin: "qoder-custom" },
+        },
+        models: {
+          "minimax-m4": { description: "project override" },
+        },
+        lanes: {
+          main: { maxTurns: 33 },
+        },
+      }),
+      "utf8"
+    );
+
+    const storeData = store.loadStore({
+      local: false,
+      workDir,
+      homeDir,
+      cooldownFile,
+      presets: [presetDefaultPath],
+    });
+    const backendData = dispatch.loadMergedConfig(workDir, null, {
+      homeDir,
+      presetPath: [presetDefaultPath],
+    });
+
+    assert.equal(storeData.presetError, null);
+    assert.ok(storeData.activePresets.includes(path.resolve(presetDefaultPath)));
+    for (const key of COMPARE_KEYS) {
+      assert.deepEqual(
+        storeData.mergedCfg[key],
+        backendData.cfg[key],
+        `mergedCfg.${key} must match backend`
+      );
+    }
+    assert.equal(storeData.mergedCfg.defaultProfile, "budget");
+    assert.deepEqual(storeData.mergedCfg.disabledClis, ["qoder"]);
+    assert.deepEqual(storeData.mergedCfg.disabledModels, ["glm-5.3-flash"]);
+    assert.equal(storeData.mergedCfg.adapters.codebuddy.bin, "codebuddy-custom");
+    assert.equal(storeData.mergedCfg.adapters.qoder.bin, "qoder-custom");
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedConfig", () => {
+  const workDir = makeTempDir("t7-sync-tui-work-");
+  const homeDir = makeTempDir("t7-sync-tui-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    const state = tui.createInitialState({
+      workDir,
+      homeDir,
+      cooldownFile,
+    });
+
+    // Tab3 -> i imports the repository default preset.
+    press(state, "3", { name: "3" });
+    press(state, "i", { name: "i" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "preset-import");
+    assert.equal(
+      fieldValue(state.modal, "presetPath"),
+      path.resolve(repoRoot, "presets", "default.preset.json")
+    );
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    assert.equal(state.presetError, null);
+    assert.ok(state.activePresets.length >= 1);
+
+    // Tab1 shows 3 platforms.
+    press(state, "1", { name: "1" });
+    const adapterNames = Object.keys(state.mergedCfg.adapters || {});
+    assert.equal(adapterNames.length, 3);
+    assert.deepEqual([...adapterNames].sort(), ["codearts", "codebuddy", "qoder"]);
+
+    // Tab2 shows 13 logical models and 7 lanes.
+    press(state, "2", { name: "2" });
+    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 13);
+    assert.equal(Object.keys(state.mergedCfg.lanes || {}).length, 7);
+
+    // Edit model mapping: m -> e -> Ctrl+S.
+    press(state, "1", { name: "1" });
+    state.selAdapter = 0;
+    press(state, "m", { name: "m" });
+    assert.equal(state.subView, "mapping");
+    press(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "mapping-edit");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
+    setFieldValue(state.modal, "resolvedId", "hy4flash-free-custom");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    assert.equal(
+      state.mergedCfg.adapters.codebuddy.models["hy4flash-free"],
+      "hy4flash-free-custom"
+    );
+    press(state, "escape", { name: "escape" });
+
+    // Edit lane candidate: e -> Ctrl+S.
+    press(state, "2", { name: "2" });
+    state.selLane = 0;
+    state.selCandidate = 0;
+    state.laneFocus = "left";
+    press(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "lane-candidate-edit");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
+    setFieldValue(state.modal, "contextWindow", "1m");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    assert.deepEqual(state.mergedCfg.lanes.scout.candidates[0], {
+      model: "hy4flash-free",
+      contextWindow: "1m",
+    });
+
+    // Switch default profile: Enter on "budget".
+    press(state, "3", { name: "3" });
+    state.selProfile = 0;
+    press(state, "down", { name: "down" });
+    assert.equal(state.selProfile, 1);
+    press(state, "return", { name: "return" });
+    assert.equal(state.mergedCfg.defaultProfile, "budget");
+
+    const backendData = dispatch.loadMergedConfig(workDir, null, { homeDir });
+    for (const key of COMPARE_KEYS) {
+      assert.deepEqual(
+        state.mergedCfg[key],
+        backendData.cfg[key],
+        `backend ${key} must match TUI state after writes`
+      );
+    }
+
+    // Relative export path must resolve against state.workDir.
+    press(state, "3", { name: "3" });
+    press(state, "x", { name: "x" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "preset-export");
+    setFieldValue(state.modal, "outputPath", "relative-out.preset.json");
+    setFieldValue(state.modal, "name", "sync-export");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    const expectedExport = path.join(workDir, "relative-out.preset.json");
+    assert.ok(fs.existsSync(expectedExport));
+    assert.equal(
+      JSON.parse(fs.readFileSync(expectedExport, "utf8")).meta.name,
+      "sync-export"
+    );
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe and adapter edit work", async () => {
+  const workDir = makeTempDir("t7-sync-reg-work-");
+  const homeDir = makeTempDir("t7-sync-reg-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
+    // Keep mappings/model catalog but make the probe executable a fast mock.
+    preset.adapters.codebuddy = {
+      ...preset.adapters.codebuddy,
+      bin: process.execPath,
+      baseArgs: ["-e", "process.exit(0)"],
+      effortFlag: "",
+      contextFlag: "",
+      attachFlag: "",
+      positionalPrompt: false,
+      quotaErrorRegex: "",
+    };
+    const mockPresetPath = path.join(workDir, "mock.preset.json");
+    fs.writeFileSync(mockPresetPath, JSON.stringify(preset, null, 2), "utf8");
+
+    const state = tui.createInitialState({
+      workDir,
+      homeDir,
+      cooldownFile,
+      presets: [mockPresetPath],
+    });
+    assert.equal(Object.keys(state.mergedCfg.adapters).length, 3);
+    assert.equal(state.presetError, null);
+
+    // Mapping subview edit (openMappingForm).
+    press(state, "1", { name: "1" });
+    state.selAdapter = 0;
+    press(state, "m", { name: "m" });
+    assert.equal(state.subView, "mapping");
+    press(state, "down", { name: "down" });
+    press(state, "down", { name: "down" });
+    assert.equal(state.selMapping, 2);
+    press(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "mapping-edit");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "deepseek-flash-1214");
+    assert.equal(fieldValue(state.modal, "resolvedId"), "deepseek-v4.1-flash");
+    press(state, "escape", { name: "escape" });
+    assert.equal(state.modal, null);
+
+    // Mapping subview probe (t) passes logical model name, resolves via catalog,
+    // and writes probeCache.
+    press(state, "t", { name: "t" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.type, "probe");
+    assert.equal(state.modal.probeModel, "deepseek-flash-1214");
+    await waitFor(() => state.modal && state.modal.result);
+    assert.equal(state.modal.result.status, "PASS");
+    assert.equal(state.modal.result.resolvedModel, "deepseek-v4.1-flash");
+    assert.ok(state.probeCache.codebuddy);
+    assert.ok(state.probeCache.codebuddy.resolvedPath);
+    assert.ok(state.probeCache.codebuddy.version);
+    assert.equal(state.probeCache.codebuddy.status, "PASS");
+    press(state, "escape", { name: "escape" });
+    assert.equal(state.modal, null);
+
+    // Exit mapping subview, then candidate edit (openCandidateEditForm).
+    press(state, "escape", { name: "escape" });
+    assert.equal(state.subView, null);
+    press(state, "2", { name: "2" });
+    state.selLane = 0;
+    state.selCandidate = 0;
+    press(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "lane-candidate-edit");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
+    assert.equal(
+      state.modal.fields.some((f) => f.key === "resolvedId"),
+      false,
+      "lane candidate edit must not ask for platform resolvedId"
+    );
+    const modelField = state.modal.fields.find((f) => f.key === "logicalModel");
+    assert.equal(modelField.type, "enum");
+    assert.ok(modelField.options.includes("hy4flash-free"));
+    press(state, "escape", { name: "escape" });
+
+    // Edit preset adapter (e): probeModel falls back to first mapped model key.
+    press(state, "1", { name: "1" });
+    state.selAdapter = 0;
+    press(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "adapter-add");
+    assert.equal(fieldValue(state.modal, "name"), "codebuddy");
+    assert.equal(
+      fieldValue(state.modal, "probeModel"),
+      Object.keys(preset.adapters.codebuddy.models)[0]
+    );
+    press(state, "escape", { name: "escape" });
+
+    // Import form default path falls back to repository preset when workDir has none.
+    press(state, "3", { name: "3" });
+    press(state, "i", { name: "i" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "preset-import");
+    assert.equal(
+      fieldValue(state.modal, "presetPath"),
+      path.resolve(repoRoot, "presets", "default.preset.json")
+    );
+    press(state, "escape", { name: "escape" });
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("default preset flags and ADAPTER_PRESETS are aligned", () => {
+  const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
+  assert.equal(preset.adapters.codebuddy.effortFlag, "--effort");
+  assert.equal(preset.adapters.codebuddy.contextFlag, "--context-window");
+  assert.equal(preset.adapters.qoder.contextFlag, "--context-window");
+
+  for (const key of [
+    "codebuddy",
+    "qoder",
+    "codearts",
+    "opencode",
+    "claude",
+    "codex",
+    "gemini",
+    "custom",
+  ]) {
+    assert.ok(ADAPTER_PRESETS[key], `ADAPTER_PRESETS.${key} exists`);
+  }
+  assert.equal(ADAPTER_PRESETS.codebuddy.effortFlag, "--effort");
+  assert.equal(ADAPTER_PRESETS.codebuddy.contextFlag, "--context-window");
+  assert.equal(ADAPTER_PRESETS.qoder.effortFlag, "--reasoning-effort");
+  assert.equal(ADAPTER_PRESETS.qoder.contextFlag, "--context-window");
+  assert.equal(ADAPTER_PRESETS.qoder.attachFlag, "--attachment");
+  assert.equal(ADAPTER_PRESETS.codearts.effortFlag, "--variant");
+  assert.equal(ADAPTER_PRESETS.codearts.attachFlag, "-f");
+  assert.equal(ADAPTER_PRESETS.codearts.positionalPrompt, true);
+  assert.equal(
+    ADAPTER_PRESETS.codearts.quotaErrorRegex,
+    "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)"
+  );
+  for (const key of ["codebuddy", "qoder", "codearts"]) {
+    assert.deepEqual(
+      ADAPTER_PRESETS[key].baseArgs,
+      preset.adapters[key].baseArgs,
+      `${key}.baseArgs matches preset`
+    );
+  }
+});
+
+test("--local overrides global disabledClis with an empty array", () => {
+  const workDir = makeTempDir("t7-sync-local-work-");
+  const homeDir = makeTempDir("t7-sync-local-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    fs.writeFileSync(
+      path.join(homeDir, ".agent-router.json"),
+      JSON.stringify({ extends: presetDefaultPath, disabledClis: ["codearts"] }),
+      "utf8"
+    );
+    const state = tui.createInitialState({
+      local: true,
+      workDir,
+      homeDir,
+      cooldownFile,
+    });
+    assert.ok(state.mergedCfg.disabledClis.includes("codearts"));
+
+    const names = Object.keys(state.mergedCfg.adapters || {});
+    state.selAdapter = names.indexOf("codearts");
+    assert.ok(state.selAdapter >= 0);
+    press(state, " ", { name: "space" });
+
+    assert.equal(state.errorMessage, "");
+    assert.ok(!state.mergedCfg.disabledClis.includes("codearts"));
+    assert.ok(state.statusMessage.includes("启用"));
+    const projectRaw = JSON.parse(
+      fs.readFileSync(path.join(workDir, ".specs", "router.config.json"), "utf8")
+    );
+    assert.deepEqual(projectRaw.disabledClis, []);
+
+    const backendData = dispatch.loadMergedConfig(workDir, null, { homeDir });
+    assert.ok(!backendData.cfg.disabledClis.includes("codearts"));
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("TUI parseTuiArgs supports repeated --preset and createInitialState applies presets", () => {
+  const parsed = tui.parseTuiArgs([
+    "--preset",
+    "a.preset.json",
+    "--preset=b.preset.json",
+  ]);
+  assert.equal(parsed.error, null);
+  assert.deepEqual(parsed.presets, ["a.preset.json", "b.preset.json"]);
+
+  const parsedLocal = tui.parseTuiArgs([
+    "--local",
+    "--dir",
+    "work",
+    "--preset",
+    "one.json",
+  ]);
+  assert.equal(parsedLocal.local, true);
+  assert.equal(parsedLocal.dir, "work");
+  assert.deepEqual(parsedLocal.presets, ["one.json"]);
+
+  assert.ok(tui.HELP_TEXT.includes("--preset"));
+});
+
+test("lane candidate add/edit uses callable model enum options without resolvedId input", () => {
+  const { renderScreen, stripAnsi } = require("../tools/lib/screen.js");
+  const workDir = makeTempDir("t9-cand-opt-work-");
+  const homeDir = makeTempDir("t9-cand-opt-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    fs.writeFileSync(
+      path.join(homeDir, ".agent-router.json"),
+      JSON.stringify({ extends: presetDefaultPath }),
+      "utf8"
+    );
+    const state = tui.createInitialState({ workDir, homeDir, cooldownFile });
+    const adaptersBefore = JSON.parse(JSON.stringify(state.mergedCfg.adapters));
+
+    // Tab 2 -> add candidate
+    press(state, "2", { name: "2" });
+    state.selLane = 0; // scout
+    press(state, "a", { name: "a" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "lane-candidate-add");
+    assert.equal(
+      state.modal.fields.some((f) => f.key === "resolvedId"),
+      false
+    );
+
+    const cliField = state.modal.fields.find((f) => f.key === "cli");
+    const modelField = state.modal.fields.find((f) => f.key === "logicalModel");
+    assert.equal(cliField.type, "enum");
+    assert.equal(cliField.value, "");
+    assert.equal(modelField.type, "enum");
+    assert.ok(modelField.options.includes("deepseek-flash-1214"));
+    assert.ok(modelField.options.includes("openpangu-2.1-pro"));
+
+    // Preview shows friendly Auto label in zh and en
+    const zhPreview = stripAnsi(renderScreen(state, 100, 20, { theme: "mono", glyphs: "unicode", lang: "zh" }));
+    assert.ok(zhPreview.includes("自动 (全部平台)"));
+    assert.ok(zhPreview.includes("可调用模型"));
+    assert.equal(zhPreview.includes("平台真实映射 ID"), false);
+
+    // Move focus to cli (field 0) and cycle to codearts
+    press(state, "", { name: "up" });
+    assert.equal(state.modal.focusIndex, 0);
+    while (cliField.value !== "codearts") {
+      press(state, "", { name: "right" });
+    }
+    // Model options dynamically narrow to codearts mapped models
+    assert.deepEqual(
+      modelField.options,
+      Object.keys(state.mergedCfg.adapters.codearts.models)
+    );
+    assert.ok(modelField.options.includes(modelField.value));
+    assert.ok(
+      modelField.optionLabels["openpangu-2.1-pro"].includes("OpenPangu-2.1-Pro")
+    );
+
+    // Select openpangu-2.1-pro and submit -> pins cli: codearts without touching adapters
+    setFieldValue(state.modal, "logicalModel", "openpangu-2.1-pro");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    const scoutCands = state.mergedCfg.lanes.scout.candidates;
+    assert.deepEqual(scoutCands[scoutCands.length - 1], {
+      cli: "codearts",
+      model: "openpangu-2.1-pro",
+    });
+    assert.deepEqual(state.mergedCfg.adapters, adaptersBefore);
+
+    // Edit that candidate -> switch cli back to Auto ("") -> unpins cli to bare string
+    state.selCandidate = scoutCands.length - 1;
+    press(state, "e", { name: "e" });
+    assert.equal(state.modal.purpose, "lane-candidate-edit");
+    assert.equal(fieldValue(state.modal, "cli"), "codearts");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "openpangu-2.1-pro");
+    press(state, "", { name: "up" }); // focus cli
+    while (state.modal.fields[0].value !== "") {
+      press(state, "", { name: "left" });
+    }
+    assert.equal(fieldValue(state.modal, "logicalModel"), "openpangu-2.1-pro");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    assert.equal(
+      state.mergedCfg.lanes.scout.candidates[scoutCands.length - 1],
+      "openpangu-2.1-pro"
+    );
+
+    // Pure framework (no mappings): cannot submit empty callable model
+    const emptyHome = makeTempDir("t9-cand-empty-home-");
+    try {
+      const emptyState = tui.createInitialState({
+        workDir,
+        homeDir: emptyHome,
+        cooldownFile,
+        lang: "en",
+      });
+      emptyState.mergedCfg.lanes = { demo: { description: "d", candidates: [] } };
+      press(emptyState, "2", { name: "2" });
+      press(emptyState, "a", { name: "a" });
+      assert.ok(emptyState.modal);
+      assert.equal(fieldValue(emptyState.modal, "logicalModel"), "");
+      const enPreview = stripAnsi(renderScreen(emptyState, 100, 20, { theme: "mono", glyphs: "unicode", lang: "en" }));
+      assert.ok(enPreview.includes("Auto (All Platforms)"));
+      assert.ok(enPreview.includes("(no callable models)"));
+      submitFormKey(emptyState);
+      assert.ok(emptyState.modal, "must stay open when no callable model is selected");
+      assert.ok(emptyState.modal.message.includes("No callable models"));
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
