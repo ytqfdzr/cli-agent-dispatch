@@ -2,17 +2,16 @@
   "meta": {
     "name": "default-cn-multi-cli",
     "version": "1.0.0",
-    "description": "国产三 CLI（CodeBuddy / Qoder / Huawei CodeArts）7 泳道默认模型定位包"
+    "description": "国产双 CLI（CodeBuddy / Qoder）7 泳道默认模型定位包"
   },
   "commanderHints": [
     "常规 85% 编码与外部排错优先走 main；只读侦察与日志压噪走 scout；从零重型构筑走 heavy-build；前端布局优先 ui-layout",
     "数据处理与 Rust 调优走 data-opt；截图/录屏初诊走 flash-video（带 --attach）；原生音视频全模态走 multimodal",
-    "回退至 codearts 1017 时禁接复杂 Debug；CodeArts 原生无 --max-turns/--disallowed-tools，依赖 --auto + Prompt 铁律 + hooks.postVerify 兜底",
     "熔断升级：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli/--exclude-model），仍失败则由主指挥层接管"
   ],
   "disabledClis": [],
   "disabledModels": [],
-  "defaultCliPriority": ["codebuddy", "qoder", "codearts"],
+  "defaultCliPriority": ["codebuddy", "qoder"],
   "models": {
     "hy4flash-free": {
       "description": "零成本免费侦察与机械改码模型",
@@ -26,12 +25,6 @@
       "reasoningEffort": "low",
       "contextWindow": "400k"
     },
-    "openpangu-2.1-pro": {
-      "description": "华为盘古低档推理模型",
-      "tier": "low",
-      "reasoningEffort": "high",
-      "contextWindow": "400k"
-    },
     "qwen3.8-flash": {
       "description": "通义千问低档快速模型",
       "tier": "low",
@@ -40,12 +33,6 @@
     },
     "deepseek-flash-1214": {
       "description": "主力全能编码与外部首选 Debug 模型",
-      "tier": "low",
-      "reasoningEffort": "high",
-      "contextWindow": "400k"
-    },
-    "deepseek-flash-1017": {
-      "description": "Rust/数据优化与低分兜底模型",
       "tier": "low",
       "reasoningEffort": "high",
       "contextWindow": "400k"
@@ -108,23 +95,16 @@
       "downgradeEffort": true,
       "capContext": "200k"
     },
-    "drain-codearts": {
-      "description": "优先消耗华为 CodeArts 每日赠送/临期积分池",
-      "poolPriority": ["codearts", "codebuddy", "qoder"],
-      "allowedTiers": [],
-      "downgradeEffort": false,
-      "capContext": ""
-    },
     "drain-codebuddy": {
       "description": "优先消耗腾讯 CodeBuddy 积分池",
-      "poolPriority": ["codebuddy", "qoder", "codearts"],
+      "poolPriority": ["codebuddy", "qoder"],
       "allowedTiers": [],
       "downgradeEffort": false,
       "capContext": ""
     },
     "drain-qoder": {
       "description": "优先消耗 Qoder 积分池",
-      "poolPriority": ["qoder", "codebuddy", "codearts"],
+      "poolPriority": ["qoder", "codebuddy"],
       "allowedTiers": [],
       "downgradeEffort": false,
       "capContext": ""
@@ -182,62 +162,43 @@
         "qwen4-max": "Qwen4-Max",
         "mimo-v2.6-pro": "MiMo-V2.6-Pro"
       }
-    },
-    "codearts": {
-      "bin": "codearts",
-      "baseArgs": [
-        "run",
-        "--model", "{model}",
-        "--auto",
-        "--format", "json"
-      ],
-      "effortFlag": "--variant",
-      "contextFlag": "",
-      "attachFlag": "-f",
-      "positionalPrompt": true,
-      "quotaErrorRegex": "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
-      "models": {
-        "openpangu-2.1-pro": "OpenPangu-2.1-Pro",
-        "deepseek-flash-1017": "DeepSeek-V4.1-Flash-1017",
-        "glm-5.3-flash": "GLM-5.3-Flash"
-      }
     }
   },
   "lanes": {
     "scout": {
       "description": "零成本/低分只读侦察、提代码坐标、压万行编译日志与机械样板改码（严禁复杂逻辑）",
       "maxTurns": 15,
-      "cliPriority": ["codebuddy", "codearts", "qoder"],
-      "candidates": ["hy4flash-free", "hy4flash", "openpangu-2.1-pro", "qwen3.8-flash"]
+      "cliPriority": ["codebuddy", "qoder"],
+      "candidates": ["hy4flash-free", "hy4flash", "qwen3.8-flash"]
     },
     "main": {
-      "description": "85% 全能编码与外部首选 Debug 主力（1214 扛日常与排错；回退 CA 1017 时禁接复杂 Debug）",
+      "description": "85% 全能编码与外部首选 Debug 主力（1214 扛日常与排错）",
       "maxTurns": 25,
-      "cliPriority": ["codebuddy", "qoder", "codearts"],
-      "candidates": ["deepseek-flash-1214", "minimax-m4", { "model": "deepseek-flash-1017", "contextWindow": "200k" }]
+      "cliPriority": ["codebuddy", "qoder"],
+      "candidates": ["deepseek-flash-1214", "minimax-m4"]
     },
     "heavy-build": {
       "description": "从零构筑、科学计算、动画交互与视频重型开发（禁派 Metal 底层任务）",
       "maxTurns": 40,
-      "cliPriority": ["qoder", "codebuddy", "codearts"],
+      "cliPriority": ["qoder", "codebuddy"],
       "candidates": ["minimax-m4", "step-5"]
     },
     "ui-layout": {
       "description": "前端布局与页面还原主力（国产以 M4 布局最优，极难界面直接升指挥层 Opus 5.5）",
       "maxTurns": 30,
-      "cliPriority": ["qoder", "codebuddy", "codearts"],
+      "cliPriority": ["qoder", "codebuddy"],
       "candidates": ["minimax-m4", "step-5", "qwen4-max"]
     },
     "data-opt": {
       "description": "数据处理、Rust 工程与常规性能调优（严禁用于前端布局；深度优化直交 Hydrogen/Neon）",
       "maxTurns": 30,
-      "cliPriority": ["codebuddy", "codearts", "qoder"],
-      "candidates": ["deepseek-flash-1214", "deepseek-flash-1017", "hy4std"]
+      "cliPriority": ["codebuddy", "qoder"],
+      "candidates": ["deepseek-flash-1214", "hy4std"]
     },
     "flash-video": {
       "description": "操作录屏/截图 Bug 初诊、图表解析与低分批量单测",
       "maxTurns": 20,
-      "cliPriority": ["codearts", "codebuddy", "qoder"],
+      "cliPriority": ["codebuddy", "qoder"],
       "candidates": ["minimax-m3.1-flash", "glm-5.3-flash", { "model": "qwen3.8-flash", "reasoningEffort": "medium", "contextWindow": "200k" }]
     },
     "multimodal": {

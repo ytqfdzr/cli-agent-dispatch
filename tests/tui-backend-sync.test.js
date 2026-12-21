@@ -164,15 +164,15 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     assert.equal(state.presetError, null);
     assert.ok(state.activePresets.length >= 1);
 
-    // Tab1 shows 3 platforms.
+    // Tab1 shows 2 platforms.
     press(state, "1", { name: "1" });
     const adapterNames = Object.keys(state.mergedCfg.adapters || {});
-    assert.equal(adapterNames.length, 3);
-    assert.deepEqual([...adapterNames].sort(), ["codearts", "codebuddy", "qoder"]);
+    assert.equal(adapterNames.length, 2);
+    assert.deepEqual([...adapterNames].sort(), ["codebuddy", "qoder"]);
 
-    // Tab2 shows 13 logical models and 7 lanes.
+    // Tab2 shows 11 logical models and 7 lanes.
     press(state, "2", { name: "2" });
-    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 13);
+    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 11);
     assert.equal(Object.keys(state.mergedCfg.lanes || {}).length, 7);
 
     // Edit model mapping: m -> e -> Ctrl+S.
@@ -274,7 +274,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
       cooldownFile,
       presets: [mockPresetPath],
     });
-    assert.equal(Object.keys(state.mergedCfg.adapters).length, 3);
+    assert.equal(Object.keys(state.mergedCfg.adapters).length, 2);
     assert.equal(state.presetError, null);
 
     // Mapping subview edit (openMappingForm).
@@ -388,7 +388,7 @@ test("default preset flags and ADAPTER_PRESETS are aligned", () => {
     ADAPTER_PRESETS.codearts.quotaErrorRegex,
     "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)"
   );
-  for (const key of ["codebuddy", "qoder", "codearts"]) {
+  for (const key of ["codebuddy", "qoder"]) {
     assert.deepEqual(
       ADAPTER_PRESETS[key].baseArgs,
       preset.adapters[key].baseArgs,
@@ -404,7 +404,7 @@ test("--local overrides global disabledClis with an empty array", () => {
   try {
     fs.writeFileSync(
       path.join(homeDir, ".agent-router.json"),
-      JSON.stringify({ extends: presetDefaultPath, disabledClis: ["codearts"] }),
+      JSON.stringify({ extends: presetDefaultPath, disabledClis: ["qoder"] }),
       "utf8"
     );
     const state = tui.createInitialState({
@@ -413,15 +413,15 @@ test("--local overrides global disabledClis with an empty array", () => {
       homeDir,
       cooldownFile,
     });
-    assert.ok(state.mergedCfg.disabledClis.includes("codearts"));
+    assert.ok(state.mergedCfg.disabledClis.includes("qoder"));
 
     const names = Object.keys(state.mergedCfg.adapters || {});
-    state.selAdapter = names.indexOf("codearts");
+    state.selAdapter = names.indexOf("qoder");
     assert.ok(state.selAdapter >= 0);
     press(state, " ", { name: "space" });
 
     assert.equal(state.errorMessage, "");
-    assert.ok(!state.mergedCfg.disabledClis.includes("codearts"));
+    assert.ok(!state.mergedCfg.disabledClis.includes("qoder"));
     assert.ok(state.statusMessage.includes("启用"));
     const projectRaw = JSON.parse(
       fs.readFileSync(path.join(workDir, ".specs", "router.config.json"), "utf8")
@@ -429,7 +429,7 @@ test("--local overrides global disabledClis with an empty array", () => {
     assert.deepEqual(projectRaw.disabledClis, []);
 
     const backendData = dispatch.loadMergedConfig(workDir, null, { homeDir });
-    assert.ok(!backendData.cfg.disabledClis.includes("codearts"));
+    assert.ok(!backendData.cfg.disabledClis.includes("qoder"));
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
@@ -490,7 +490,7 @@ test("lane candidate add/edit uses callable model enum options without resolvedI
     assert.equal(cliField.value, "");
     assert.equal(modelField.type, "enum");
     assert.ok(modelField.options.includes("deepseek-flash-1214"));
-    assert.ok(modelField.options.includes("openpangu-2.1-pro"));
+    assert.ok(modelField.options.includes("qwen4-max"));
 
     // Preview shows friendly Auto label in zh and en
     const zhPreview = stripAnsi(renderScreen(state, 100, 20, { theme: "mono", glyphs: "unicode", lang: "zh" }));
@@ -498,30 +498,30 @@ test("lane candidate add/edit uses callable model enum options without resolvedI
     assert.ok(zhPreview.includes("可调用模型"));
     assert.equal(zhPreview.includes("平台真实映射 ID"), false);
 
-    // Move focus to cli (field 0) and cycle to codearts
+    // Move focus to cli (field 0) and cycle to qoder
     press(state, "", { name: "up" });
     assert.equal(state.modal.focusIndex, 0);
-    while (cliField.value !== "codearts") {
+    while (cliField.value !== "qoder") {
       press(state, "", { name: "right" });
     }
-    // Model options dynamically narrow to codearts mapped models
+    // Model options dynamically narrow to qoder mapped models
     assert.deepEqual(
       modelField.options,
-      Object.keys(state.mergedCfg.adapters.codearts.models)
+      Object.keys(state.mergedCfg.adapters.qoder.models)
     );
     assert.ok(modelField.options.includes(modelField.value));
     assert.ok(
-      modelField.optionLabels["openpangu-2.1-pro"].includes("OpenPangu-2.1-Pro")
+      modelField.optionLabels["qwen4-max"].includes("Qwen4-Max")
     );
 
-    // Select openpangu-2.1-pro and submit -> pins cli: codearts without touching adapters
-    setFieldValue(state.modal, "logicalModel", "openpangu-2.1-pro");
+    // Select qwen4-max and submit -> pins cli: qoder without touching adapters
+    setFieldValue(state.modal, "logicalModel", "qwen4-max");
     submitFormKey(state);
     assert.equal(state.modal, null);
     const scoutCands = state.mergedCfg.lanes.scout.candidates;
     assert.deepEqual(scoutCands[scoutCands.length - 1], {
-      cli: "codearts",
-      model: "openpangu-2.1-pro",
+      cli: "qoder",
+      model: "qwen4-max",
     });
     assert.deepEqual(state.mergedCfg.adapters, adaptersBefore);
 
@@ -529,18 +529,18 @@ test("lane candidate add/edit uses callable model enum options without resolvedI
     state.selCandidate = scoutCands.length - 1;
     press(state, "e", { name: "e" });
     assert.equal(state.modal.purpose, "lane-candidate-edit");
-    assert.equal(fieldValue(state.modal, "cli"), "codearts");
-    assert.equal(fieldValue(state.modal, "logicalModel"), "openpangu-2.1-pro");
+    assert.equal(fieldValue(state.modal, "cli"), "qoder");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "qwen4-max");
     press(state, "", { name: "up" }); // focus cli
     while (state.modal.fields[0].value !== "") {
       press(state, "", { name: "left" });
     }
-    assert.equal(fieldValue(state.modal, "logicalModel"), "openpangu-2.1-pro");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "qwen4-max");
     submitFormKey(state);
     assert.equal(state.modal, null);
     assert.equal(
       state.mergedCfg.lanes.scout.candidates[scoutCands.length - 1],
-      "openpangu-2.1-pro"
+      "qwen4-max"
     );
 
     // Pure framework (no mappings): cannot submit empty callable model

@@ -82,8 +82,9 @@ function stripExtendedPrefix(input) {
 
 function normalizeTrustPath(dirPath, style = "native") {
   const cleaned = stripExtendedPrefix(dirPath);
-  let resolved = path.resolve(cleaned);
-  const root = path.parse(resolved).root;
+  const pathApi = /^[A-Za-z]:[\\/]/.test(cleaned) ? path.win32 : path;
+  let resolved = pathApi.resolve(cleaned);
+  const root = pathApi.parse(resolved).root;
   while (resolved.length > root.length && /[\\/]$/.test(resolved)) {
     resolved = resolved.slice(0, -1);
   }

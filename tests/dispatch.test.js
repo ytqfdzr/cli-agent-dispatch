@@ -72,7 +72,7 @@ test("framework config default is a clean pure-framework skeleton", () => {
   assert.equal(frameworkCfg.meta, undefined);
 });
 
-test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profiles", () => {
+test("default config defines exactly the 7 core lanes, 2 adapters, and 4 profiles", () => {
   assert.deepEqual(Object.keys(defaultCfg.lanes), [
     "scout",
     "main",
@@ -82,17 +82,16 @@ test("default config defines exactly the 7 core lanes, 3 adapters, and 5 profile
     "flash-video",
     "multimodal",
   ]);
-  assert.deepEqual(Object.keys(defaultCfg.adapters), ["codebuddy", "qoder", "codearts"]);
+  assert.deepEqual(Object.keys(defaultCfg.adapters), ["codebuddy", "qoder"]);
   assert.deepEqual(Object.keys(defaultCfg.profiles), [
     "quality",
     "budget",
-    "drain-codearts",
     "drain-codebuddy",
     "drain-qoder",
   ]);
-  assert.deepEqual(defaultCfg.defaultCliPriority, ["codebuddy", "qoder", "codearts"]);
+  assert.deepEqual(defaultCfg.defaultCliPriority, ["codebuddy", "qoder"]);
   assert.equal(defaultCfg.timeoutMinutes, 30);
-  assert.equal(Object.keys(defaultCfg.models).length, 13);
+  assert.equal(Object.keys(defaultCfg.models).length, 11);
   for (const [name, model] of Object.entries(defaultCfg.models)) {
     assert.ok(model.description, `model ${name} has description`);
     assert.ok(["free", "low", "mid", "high"].includes(model.tier), `model ${name} has valid tier`);
@@ -121,15 +120,15 @@ test("deepMerge merges nested objects and deletes null keys", () => {
   assert.deepEqual(merged, { a: 1, nested: { x: 10, y: 99, z: 30 } });
 });
 
-test("drain-codearts profile prioritizes codearts candidates", () => {
+test("drain-qoder profile prioritizes qoder candidates", () => {
   const { queue } = selectCandidates(
     defaultCfg.lanes.main,
     defaultCfg,
-    { profile: "drain-codearts", attachments: [] },
+    { profile: "drain-qoder", attachments: [] },
     {}
   );
-  assert.equal(queue[0].cli, "codearts");
-  assert.equal(queue[0].model, "DeepSeek-V4.1-Flash-1017");
+  assert.equal(queue[0].cli, "qoder");
+  assert.equal(queue[0].model, "DeepSeek-Flash");
 });
 
 test("budget profile filters to free/low tiers and downgrades paid effort", () => {
@@ -166,19 +165,27 @@ test("attachments filter keeps only adapters with attachFlag", () => {
     {}
   );
   assert.ok(queue.length > 0);
-  assert.ok(queue.every((c) => c.cli === "codearts" || c.cli === "qoder"));
+  assert.ok(queue.every((c) => c.cli === "qoder"));
 });
 
-test("buildAdapterCommand renders positionalPrompt for codearts", () => {
-  const candidate = { cli: "codearts", model: "OpenPangu-2.1-Pro", tier: "low", reasoningEffort: "high" };
+test("buildAdapterCommand renders positionalPrompt for positional CLI adapters", () => {
+  const positionalAdapter = {
+    bin: "custom-pos",
+    baseArgs: ["run", "--model", "{model}", "--auto", "--format", "json"],
+    effortFlag: "--variant",
+    contextFlag: "",
+    attachFlag: "-f",
+    positionalPrompt: true,
+  };
+  const candidate = { cli: "custom-pos", model: "Pos-Model", tier: "low", reasoningEffort: "high" };
   const res = buildAdapterCommand(
     candidate,
-    defaultCfg.adapters.codearts,
+    positionalAdapter,
     { prompt: "RUN_SPEC", workDir: "/tmp", maxTurns: 15 },
     { attachments: [] },
     defaultCfg.profiles.quality
   );
-  assert.equal(res.cmd, "codearts");
+  assert.equal(res.cmd, "custom-pos");
   assert.equal(res.args[res.args.length - 1], "RUN_SPEC");
   assert.ok(res.args.includes("--variant"));
 });
@@ -537,16 +544,10 @@ test("buildPrompt renders logical->resolved mapping tag when names differ", () =
   assert.ok(prompt.includes("qoder:deepseek-flash-1214->DeepSeek-Flash"));
 });
 
-test("codearts default adapter uses --auto headless flag and non-empty quotaErrorRegex", () => {
-  const codearts = defaultCfg.adapters.codearts;
-  assert.ok(Array.isArray(codearts.baseArgs));
-  assert.ok(codearts.baseArgs.includes("--auto"));
-  assert.equal(typeof codearts.quotaErrorRegex, "string");
-  assert.ok(codearts.quotaErrorRegex.length > 0);
-});
-
 test("isPseudoSuccessError detects auth/quota text on exit 0 unless files were modified", () => {
-  const adapter = defaultCfg.adapters.codearts;
+  const adapter = {
+    quotaErrorRegex: "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
+  };
   const authRes = {
     status: 0,
     stdout: "认证失败，没有设置环境变量CODEARTS_CLI_AK/CODEARTS_CLI_SK",
@@ -753,7 +754,7 @@ test("printLanes shows import guidance without preset and Active Preset/Commande
 
 test("global cfg.cliPriority reorders candidates across platforms and overrides lane cliPriority", () => {
   const cfg = JSON.parse(JSON.stringify(defaultCfg));
-  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  cfg.cliPriority = ["qoder", "codebuddy"];
   const { queue } = selectCandidates(
     cfg.lanes.main,
     cfg,
@@ -762,9 +763,9 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
   );
   assert.deepEqual(
     queue.map((c) => c.cli),
-    ["codearts", "qoder", "qoder", "codebuddy", "codebuddy"]
+    ["qoder", "qoder", "codebuddy", "codebuddy"]
   );
-  assert.equal(queue[0].model, "DeepSeek-V4.1-Flash-1017");
+  assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.deepEqual(
     queue.filter((c) => c.cli === "qoder").map((c) => c.logicalModel),
     ["deepseek-flash-1214", "minimax-m4"]
@@ -792,33 +793,30 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
 
 test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cfg.cliPriority", () => {
   const cfg = JSON.parse(JSON.stringify(defaultCfg));
-  cfg.cliPriority = ["qoder", "codebuddy", "codearts"];
-  const drain = cfg.profiles["drain-codearts"];
+  cfg.cliPriority = ["qoder", "codebuddy"];
+  const drain = cfg.profiles["drain-codebuddy"];
 
   assert.deepEqual(
-    resolveEffectivePlatformPriority(cfg, drain, { cliPriority: ["codebuddy"] }),
-    ["codebuddy"]
+    resolveEffectivePlatformPriority(cfg, drain, { cliPriority: ["qoder"] }),
+    ["qoder"]
   );
   assert.deepEqual(resolveEffectivePlatformPriority(cfg, drain, {}), [
-    "codearts",
     "codebuddy",
     "qoder",
   ]);
   assert.deepEqual(resolveEffectivePlatformPriority(cfg, cfg.profiles.quality, {}), [
     "qoder",
     "codebuddy",
-    "codearts",
   ]);
   assert.deepEqual(resolveEffectivePlatformPriority(cfg, {}, {}), [
     "qoder",
     "codebuddy",
-    "codearts",
   ]);
 
   const withOpts = selectCandidates(
     cfg.lanes.main,
     cfg,
-    { profile: "drain-codearts", cliPriority: ["qoder", "codearts", "codebuddy"], attachments: [] },
+    { profile: "drain-codebuddy", cliPriority: ["qoder", "codebuddy"], attachments: [] },
     {}
   );
   assert.equal(withOpts.queue[0].cli, "qoder");
@@ -826,10 +824,10 @@ test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cf
   const profileWins = selectCandidates(
     cfg.lanes.main,
     cfg,
-    { profile: "drain-codearts", attachments: [] },
+    { profile: "drain-codebuddy", attachments: [] },
     {}
   );
-  assert.equal(profileWins.queue[0].cli, "codearts");
+  assert.equal(profileWins.queue[0].cli, "codebuddy");
 
   const globalWins = selectCandidates(
     cfg.lanes.main,
@@ -845,7 +843,7 @@ test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cf
 
 test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
   const cfg = JSON.parse(JSON.stringify(defaultCfg));
-  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  cfg.cliPriority = ["qoder", "codebuddy"];
   const { queue } = selectCandidates(
     cfg.lanes.main,
     cfg,
@@ -853,8 +851,8 @@ test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
     {}
   );
   assert.ok(queue.every((c) => c.tier === "free" || c.tier === "low"));
-  assert.deepEqual(queue.map((c) => c.cli), ["codearts", "qoder", "codebuddy"]);
-  assert.equal(queue[0].model, "DeepSeek-V4.1-Flash-1017");
+  assert.deepEqual(queue.map((c) => c.cli), ["qoder", "codebuddy"]);
+  assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.ok(queue.every((c) => c.logicalModel !== "minimax-m4"));
 });
 
@@ -872,18 +870,17 @@ test("parseArgs parses --cli-priority and accumulates deduped values across repe
 
 test("printLanes prints Global CLI Priority and prioritized chains when cfg.cliPriority is set", () => {
   const cfg = JSON.parse(JSON.stringify(defaultCfg));
-  cfg.cliPriority = ["codearts", "qoder", "codebuddy"];
+  cfg.cliPriority = ["qoder", "codebuddy"];
   const out = captureLogs(() => printLanes(cfg, ["framework", "preset"]));
-  assert.ok(out.includes("Global CLI Priority: codearts -> qoder -> codebuddy"));
-  assert.ok(out.includes("codearts:deepseek-flash-1017->DeepSeek-V4.1-Flash-1017[low]"));
+  assert.ok(out.includes("Global CLI Priority: qoder -> codebuddy"));
+  assert.ok(out.includes("qoder:deepseek-flash-1214->DeepSeek-Flash[low]"));
   const lines = out.split("\n");
   const mainIdx = lines.findIndex((l) => /^\s*- main \(/.test(l));
   assert.ok(mainIdx >= 0);
   const chain = lines[mainIdx + 1];
-  const ca = chain.indexOf("codearts:deepseek-flash-1017");
   const qd = chain.indexOf("qoder:deepseek-flash-1214");
   const cb = chain.indexOf("codebuddy:deepseek-flash-1214");
-  assert.ok(ca >= 0 && qd > ca && cb > qd);
+  assert.ok(qd >= 0 && cb > qd);
   const plainOut = captureLogs(() => printLanes(defaultCfg, ["framework", "preset"]));
   assert.equal(plainOut.includes("Global CLI Priority:"), false);
 });

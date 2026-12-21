@@ -264,8 +264,15 @@ test("claude merges projects[formattedPath].hasTrustDialogAccepted without clobb
   try {
     const configPath = path.join(homeDir, ".claude.json");
     const formatted = tm.normalizeTrustPath(workDir, "posix-upper-drive");
-    assert.match(formatted, /^[A-Z]:\//);
-    const variantKey = formatted.replace(/^[A-Z]:/, (m) => m.toLowerCase());
+    if (process.platform === "win32") {
+      assert.match(formatted, /^[A-Z]:\//);
+    } else {
+      assert.ok(formatted.startsWith("/") && !formatted.endsWith("/"));
+    }
+    const variantKey =
+      process.platform === "win32"
+        ? formatted.replace(/^[A-Z]:/, (m) => m.toLowerCase())
+        : `${formatted}/`;
     writeJson(configPath, {
       theme: "dark",
       projects: {

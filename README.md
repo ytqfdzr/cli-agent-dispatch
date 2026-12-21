@@ -2,95 +2,29 @@
 
 一个**零第三方依赖、声明式可扩展**的多 CLI 编程 Agent 协同路由引擎与标准 Agent Skill。
 
-通过将**顶层规划/终审（Antigravity Pro）**与**底层多 CLI 代码执行（CodeBuddy / Qoder / Huawei CodeArts / 自定义 CLI）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
+通过将**顶层规划/终审（Antigravity Pro）**与**底层多 CLI 代码执行（CodeBuddy / Qoder / 自定义 CLI）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
 
 ## 核心特性
 
 - **纯框架 Skill 与模型定位包解耦**：`skills/multi-cli-agent-router/` 是不含任何具体模型、平台、泳道的纯调度框架；具体模型定位以单个 `.preset.json` 文件独立分发与导入，按需切换。
 - **零依赖单文件引擎**：仅需 Node.js `>= 18`，开箱即用。
-- **拒绝跨平台盲目比价**：各平台积分换算不透明，统一采用**平台内档位（`free`/`low`/`mid`/`high`）**与 **`--profile` 配额池策略**（如 `quality`、`budget`、`drain-codearts`）调度。
-- **声明式 CLI 适配器**：在定位包或用户配置中声明新 CLI 的命令模板即可接入第 4 个、第 5 个 CLI（如 OpenCode、Codex 等），无需修改 `dispatch.js`。
+- **拒绝跨平台盲目比价**：各平台积分换算不透明，统一采用**平台内档位（`free`/`low`/`mid`/`high`）**与 **`--profile` 配额池策略**（如 `quality`、`budget`、`drain-qoder`）调度。
+- **声明式 CLI 适配器**：在定位包或用户配置中声明新 CLI 的命令模板即可接入第 3 个、第 4 个 CLI（如 OpenCode、Codex 等），无需修改 `dispatch.js`。
 - **分层配置深度合并**：纯框架基准（`config.default.json`）→ 导入定位包（`extends`，只读底座 `[preset]`）→ 个人增量 `~/.agent-router.json`（`[user]`）→ 单项目覆盖 `.specs/router.config.json`（`[project]`）。
 - **可插拔门禁 Hooks**：支持 `preDispatch`（防主分支误操作）与 `postVerify`（本地跑测试防外部模型谎报通过）。
-- **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、CodeArts 等 `exit=0` 认证/额度伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
+- **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、`exit=0` 认证/额度伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
 - **零依赖可视化配置台**：`npm run tui` 提供独立于 `skills/` 的终端配置界面（0 额外 Skill Token），涵盖 4 大视图（平台与映射、模型与泳道、策略与冷却、目录信任），支持定位包一键导入/脱敏导出、两阶段无头探活、多 CLI 目录信任批量管理与中/英双语切换。
 
-## 架构：纯框架 Skill + 独立定位包
-
-### 1. 纯框架与模型定位解耦
+## 纯框架与模型定位解耦
 
 | 角色 | 位置 | 内容 |
 | :--- | :--- | :--- |
 | **纯框架 Skill** | `skills/multi-cli-agent-router/` | 零硬编码具体模型的调度引擎；`assets/config.default.json` 仅保留 `version`、`cooldownMinutes`、`timeoutMinutes`、空的 `models` / `adapters` / `lanes`，以及基础 `quality` / `budget` 策略与空 `hooks` |
-| **官方默认定位包** | [presets/default.preset.json](presets/default.preset.json) | 仓库自带的国产三 CLI（CodeBuddy / Qoder / Huawei CodeArts）7 泳道模型定位包，含具体模型目录、CLI 模板、泳道与策略 |
+| **官方默认定位包** | [presets/default.preset.json](presets/default.preset.json) | 仓库自带的国产双 CLI（CodeBuddy / Qoder）7 泳道模型定位包，含具体模型目录、CLI 模板、泳道与策略 |
 | **用户增量配置** | `~/.agent-router.json` | 个人全局定制：`extends` 指向定位包，以及 `disabledClis`、自定义 `adapters.<name>.bin`、映射与个人策略微调 |
 | **项目级覆盖** | `.specs/router.config.json` | 单项目专属泳道、hooks 与局部覆盖（同样支持 `extends`） |
 
 未导入任何定位包时，路由器处于**纯框架模式**：`--list-lanes` 会提示如何导入定位包，不会报错崩溃。
-
-### 2. 三种导入定位包的方式
-
-1. **个人配置 `extends`（声明式，支持单包或数组叠加）**
-
-   编辑 `~/.agent-router.json`：
-
-   ```json
-   {
-     "extends": "./presets/default.preset.json"
-   }
-   ```
-
-   或叠加多个定位包（后者覆盖前者，适合“通用底座 + 团队补充包”）：
-
-   ```json
-   {
-     "extends": ["./presets/base.preset.json", "./presets/team-extra.preset.json"],
-     "disabledClis": ["qoder"],
-     "adapters": {
-       "codebuddy": { "bin": "C:/tools/codebuddy.cmd" }
-     }
-   }
-   ```
-
-   路径可为相对当前工作目录/配置文件目录的相对路径、绝对路径或 `~/` 路径；也可直接把预设文件放进 `~/.agent-router/presets/`，在 `extends` 中只写文件名。
-
-2. **TUI 一键导入 / 脱敏导出**
-
-   在 `npm run tui` 的 **Tab 3（Profiles & Cooldown）**：
-   - 按 `i` 打开“导入模型定位包”表单：默认预填 `<workDir>/presets/default.preset.json`（存在时），可选 `replace`（替换）或 `append`（数组去重叠加），可选复制到 `~/.agent-router/presets/`。
-   - 按 `x` 打开“导出脱敏定位包”表单：默认输出 `./my-router.preset.json`，可填写名称与描述。导出时会自动剔除 `disabledClis`、`disabledModels`、`hooks`，并把含路径分隔符的 `adapter.bin`（如 `C:\Users\...\codearts.cmd`）还原为纯命令名（如 `codearts`）。
-
-3. **命令行临时指定 `--preset`**
-
-   ```bash
-   node ./skills/multi-cli-agent-router/scripts/dispatch.js \
-     --preset ./presets/default.preset.json --list-lanes
-   ```
-
-   `--preset` 可重复传入多个文件，按传入顺序叠加，且不会改写本地配置文件。
-
-### 3. 导入包（只读底座）与用户包（可写增量）的合并与来源标记
-
-合并顺序与 TUI 来源标记对应关系：
-
-```
-[fw]      纯框架基准 skills/.../assets/config.default.json
-              ↓
-[preset]  导入定位包（~/.agent-router.json 与 .specs/router.config.json 的 extends）
-              ↓
-[user]    ~/.agent-router.json 个人增量（disabledClis、个人 bin、微调等）
-              ↓
-[project] .specs/router.config.json 项目级局部覆盖
-```
-
-| 来源标记 | 含义 | 是否可写 |
-| :--- | :--- | :--- |
-| `[fw]` | 纯框架基准（`config.default.json`） | 只读，随 Skill 升级 |
-| `[preset]` | 已导入的模型定位包（`extends` 解析结果） | 只读底座，只通过导入/切换定位包更新 |
-| `[user]` | `~/.agent-router.json` 中用户显式写入的项 | 可写，由用户或 TUI 增量修改 |
-| `[project]` | `.specs/router.config.json` 中项目级显式覆盖 | 可写，仅作用于当前项目 |
-
-**升级 / 切换定位包不会覆盖本机个人配置**：`extends` 只决定“底座”来源，用户自己的 `disabledClis`、`disabledModels`、自定义 `adapters.<name>.bin` 路径、模型映射与策略微调始终保存在 `~/.agent-router.json` 中并位于定位包之上；TUI 顶部/列表会以 `[preset]`、`[user]`、`[project]`、`[fw]` 区分来源，Tab 3 会显示当前 `Active Preset` 与解析错误提示。
 
 ## 快速开始
 
@@ -111,10 +45,18 @@
 
 ### 2. 已适配的 CLI 平台
 
-| 类型 | 平台 | 说明 |
-| :--- | :--- | :--- |
-| **内置开箱即用** | **CodeBuddy** / **Qoder** / **Huawei CodeArts（码道）** | 已预置在默认定位包 `presets/default.preset.json` 中：无头命令模板、逻辑模型映射与冷却正则（CodeArts 已含 `--auto` 与伪 `exit=0` 拦截） |
-| **TUI 一键预设** | **OpenCode** / **Claude Code** / **Codex CLI** / **Gemini CLI** / **自定义 CLI** | 在 `npm run tui` 按 `a` 选模板，经“存在性 + 隔离无头探活”两阶段校验后自动写入配置 |
+状态说明：`✓` 适配完成 ｜ `×` 适配失败（附失败原因） ｜ `?` 未适配 / 待实测
+
+| 平台 | 适配状态 | 接入方式 | 说明 / 失败原因 |
+| :--- | :---: | :--- | :--- |
+| **CodeBuddy** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、逻辑模型映射、冷却正则与目录信任驱动 |
+| **Qoder** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、`--attachment` 附件支持、逻辑模型映射与目录信任驱动 |
+| **Huawei CodeArts（码道）** | `?` | TUI 一键预设 | 未包含在默认定位包；TUI 提供可选模板与目录信任驱动（含 `--auto` 与伪 `exit=0` 拦截），待实测适配 |
+| **OpenCode** | `?` | TUI 一键预设 | TUI 提供可选模板，待实测适配 |
+| **Claude Code** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
+| **Codex CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动（无损 TOML），待实测适配 |
+| **Gemini CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
+| **自定义 CLI** | `?` | TUI / 声明式配置 | 在 `npm run tui` 按 `a` 选自定义模板，经“存在性 + 隔离无头探活”两阶段校验后按需接入 |
 
 各平台无头参数对比、鉴权变量、目录信任及避坑细节见 [docs/adapters.md](docs/adapters.md)。
 
@@ -159,8 +101,8 @@ npm run tui
 # 默认质量优先派单（如未在 ~/.agent-router.json 中配置 extends，可通过 --preset 指定定位包）
 node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dir ../wt-T1-auth
 
-# 优先消耗华为 CodeArts 每日/临期积分池
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile drain-codearts --spec .specs/T1-auth.md
+# 优先消耗 Qoder 积分池
+node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile drain-qoder --spec .specs/T1-auth.md
 
 # 全平台省分模式（仅选 free/low 档 + 付费模型思考降一档 + 窗口封顶 200k）
 node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile budget --spec .specs/T2-crud.md
@@ -172,6 +114,72 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
 node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dry-run
 ```
 
+## 导入定位包与分层合并
+
+### 1. 三种导入定位包的方式
+
+1. **个人配置 `extends`（声明式，支持单包或数组叠加）**
+
+   编辑 `~/.agent-router.json`：
+
+   ```json
+   {
+     "extends": "./presets/default.preset.json"
+   }
+   ```
+
+   或叠加多个定位包（后者覆盖前者，适合“通用底座 + 团队补充包”）：
+
+   ```json
+   {
+     "extends": ["./presets/base.preset.json", "./presets/team-extra.preset.json"],
+     "disabledClis": ["qoder"],
+     "adapters": {
+       "codebuddy": { "bin": "C:/tools/codebuddy.cmd" }
+     }
+   }
+   ```
+
+   路径可为相对当前工作目录/配置文件目录的相对路径、绝对路径或 `~/` 路径；也可直接把预设文件放进 `~/.agent-router/presets/`，在 `extends` 中只写文件名。
+
+2. **TUI 一键导入 / 脱敏导出**
+
+   在 `npm run tui` 的 **Tab 3（Profiles & Cooldown）**：
+   - 按 `i` 打开“导入模型定位包”表单：默认预填 `<workDir>/presets/default.preset.json`（存在时），可选 `replace`（替换）或 `append`（数组去重叠加），可选复制到 `~/.agent-router/presets/`。
+   - 按 `x` 打开“导出脱敏定位包”表单：默认输出 `./my-router.preset.json`，可填写名称与描述。导出时会自动剔除 `disabledClis`、`disabledModels`、`hooks`，并把含路径分隔符的 `adapter.bin`（如 `C:\Users\...\qoder.cmd`）还原为纯命令名（如 `qoder`）。
+
+3. **命令行临时指定 `--preset`**
+
+   ```bash
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js \
+     --preset ./presets/default.preset.json --list-lanes
+   ```
+
+   `--preset` 可重复传入多个文件，按传入顺序叠加，且不会改写本地配置文件。
+
+### 2. 导入包（只读底座）与用户包（可写增量）的合并与来源标记
+
+合并顺序与 TUI 来源标记对应关系：
+
+```
+[fw]      纯框架基准 skills/.../assets/config.default.json
+              ↓
+[preset]  导入定位包（~/.agent-router.json 与 .specs/router.config.json 的 extends）
+              ↓
+[user]    ~/.agent-router.json 个人增量（disabledClis、个人 bin、微调等）
+              ↓
+[project] .specs/router.config.json 项目级局部覆盖
+```
+
+| 来源标记 | 含义 | 是否可写 |
+| :--- | :--- | :--- |
+| `[fw]` | 纯框架基准（`config.default.json`） | 只读，随 Skill 升级 |
+| `[preset]` | 已导入的模型定位包（`extends` 解析结果） | 只读底座，只通过导入/切换定位包更新 |
+| `[user]` | `~/.agent-router.json` 中用户显式写入的项 | 可写，由用户或 TUI 增量修改 |
+| `[project]` | `.specs/router.config.json` 中项目级显式覆盖 | 可写，仅作用于当前项目 |
+
+**升级 / 切换定位包不会覆盖本机个人配置**：`extends` 只决定“底座”来源，用户自己的 `disabledClis`、`disabledModels`、自定义 `adapters.<name>.bin` 路径、模型映射与策略微调始终保存在 `~/.agent-router.json` 中并位于定位包之上；TUI 顶部/列表会以 `[preset]`、`[user]`、`[project]`、`[fw]` 区分来源，Tab 3 会显示当前 `Active Preset` 与解析错误提示。
+
 ## 调用平台优先顺序 (CLI Platform Priority)
 
 默认按各泳道预设的 `cliPriority` 顺序选择平台；可全局覆盖调用平台的优先顺序，支持 3 种设定方式：
@@ -182,7 +190,7 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
    ```json
    {
      "extends": "./presets/default.preset.json",
-     "cliPriority": ["qoder", "codearts", "codebuddy"]
+     "cliPriority": ["qoder", "codebuddy"]
    }
    ```
 
@@ -191,10 +199,10 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
    ```bash
    node skills/multi-cli-agent-router/scripts/dispatch.js \
      --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md \
-     --cli-priority qoder,codearts,codebuddy --dry-run
+     --cli-priority qoder,codebuddy --dry-run
    ```
 
-优先级关系（由高到低）：命令行 `--cli-priority` > 非空 `profile.poolPriority`（如 `drain-codearts` 等配额池策略）> 全局配置 `cliPriority` > 各泳道预设 `cliPriority` > 顶层 `defaultCliPriority`。跨平台排序仅调整平台顺序，同一平台内仍保留原有模型顺位（与 `budget` 档位过滤正交生效）。
+优先级关系（由高到低）：命令行 `--cli-priority` > 非空 `profile.poolPriority`（如 `drain-qoder` 等配额池策略）> 全局配置 `cliPriority` > 各泳道预设 `cliPriority` > 顶层 `defaultCliPriority`。跨平台排序仅调整平台顺序，同一平台内仍保留原有模型顺位（与 `budget` 档位过滤正交生效）。
 
 ## 个人全局与项目级定制
 

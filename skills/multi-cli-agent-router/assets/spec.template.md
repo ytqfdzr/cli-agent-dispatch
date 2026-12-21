@@ -1,6 +1,6 @@
 # Task SPEC: T<N>-<任务简述>
 
-- 派单命令: `node scripts/dispatch.js --lane <scout|main|heavy-build|ui-layout|data-opt|flash-video|multimodal> --profile <quality|budget|drain-codearts|drain-codebuddy|drain-qoder> --spec .specs/T<N>-<slug>.md --dir <工作目录> [--effort low|medium|high|xhigh] [--context 200k|400k|1m]`
+- 派单命令: `node scripts/dispatch.js --lane <scout|main|heavy-build|ui-layout|data-opt|flash-video|multimodal> --profile <quality|budget|drain-codebuddy|drain-qoder> --spec .specs/T<N>-<slug>.md --dir <工作目录> [--effort low|medium|high|xhigh] [--context 200k|400k|1m]`
 - 步数上限: `maxTurns = <15-40>`
 - 工作目录与分支: `../wt-T<N>-<slug>` (`feat/T<N>-<slug>`) (单任务填当前目录)
 - 基线 Commit: `<Base Commit Hash>`
@@ -23,7 +23,7 @@
 ## 3. 预验证定向验收命令
 
 - 局部构建与测试命令: `<已验证可直接运行的 CLI 命令>`
-- 交付要求: 必须运行上述命令并原样贴出完整终端输出与退出码，在完成报告中明确注明**实际使用的 CLI 与模型型号**（如 `codebuddy:deepseek-v4.1-flash`、`qoder:MiniMax-M4`、`codearts:GLM-5.3-Flash`），禁止口头宣称通过；回复保持精简。
+- 交付要求: 必须运行上述命令并原样贴出完整终端输出与退出码，在完成报告中明确注明**实际使用的 CLI 与模型型号**（如 `codebuddy:deepseek-v4.1-flash`、`qoder:MiniMax-M4`），禁止口头宣称通过；回复保持精简。
 
 ## 4. 操作节拍与强制熔断规则 (严禁违反)
 

@@ -143,7 +143,7 @@ test("incremental writes never solidify defaultCfg and mapping edits leave lanes
   assert.deepEqual(defaultCfg.lanes, baselineLanes);
   next[1].contextWindow = "1m";
   assert.equal(raw.lanes.main.candidates[1].contextWindow, "200k");
-  assert.equal(defaultCfg.lanes.main.candidates[2].contextWindow, "200k");
+  assert.equal(defaultCfg.lanes.main.candidates[1], "minimax-m4");
 });
 
 test("toggle helpers, adapter upsert/delete, lane meta and profile helpers work incrementally", () => {
@@ -555,8 +555,8 @@ test("exportPreset strips local dirty fields and sanitizes adapter bin paths", (
     merged.disabledClis = ["qoder"];
     merged.disabledModels = ["step-5"];
     merged.hooks = { preDispatch: ["git status"], postVerify: ["npm test"] };
-    merged.adapters.codearts.bin =
-      "C:\\Users\\demo\\AppData\\Roaming\\npm\\codearts.cmd";
+    merged.adapters.qoder.bin =
+      "C:\\Users\\demo\\AppData\\Roaming\\npm\\qoder.cmd";
     merged.adapters.codebuddy.bin = "/usr/local/bin/codebuddy";
     merged.models["local-only"] = {
       description: "local model",
@@ -575,7 +575,6 @@ test("exportPreset strips local dirty fields and sanitizes adapter bin paths", (
     assert.equal(Object.prototype.hasOwnProperty.call(exported, "disabledClis"), false);
     assert.equal(Object.prototype.hasOwnProperty.call(exported, "disabledModels"), false);
     assert.equal(Object.prototype.hasOwnProperty.call(exported, "hooks"), false);
-    assert.equal(exported.adapters.codearts.bin, "codearts");
     assert.equal(exported.adapters.codebuddy.bin, "codebuddy");
     assert.equal(exported.adapters.qoder.bin, "qoder");
     assert.ok(exported.models["local-only"]);
@@ -1486,26 +1485,26 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     const state = createInitialState({ workDir, homeDir, cooldownFile, env: {} });
     state.activeTab = "platforms";
     state.subView = null;
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder", "codearts"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder"]);
 
     state.selAdapter = 1;
     handleKeypress(state, "p", { name: "p" });
     let raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
     assert.equal(state.selAdapter, 0);
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["qoder", "codebuddy", "codearts"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["qoder", "codebuddy"]);
     let preview = buildLanePreview("main", state.mergedCfg, {});
     assert.equal(preview.activeChain[0].cli, "qoder");
 
     // j moves selected platform up; k moves it down.
     handleKeypress(state, "j", { name: "j" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
     assert.equal(state.selAdapter, 0);
 
     handleKeypress(state, "k", { name: "k" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder"]);
     assert.equal(state.selAdapter, 1);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[1], "qoder");
     preview = buildLanePreview("main", state.mergedCfg, {});
@@ -1513,19 +1512,19 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
 
     handleKeypress(state, "J", { name: "J" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
     assert.equal(state.selAdapter, 0);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[0], "qoder");
 
     handleKeypress(state, "K", { name: "K" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder"]);
     assert.equal(state.selAdapter, 1);
 
     handleKeypress(state, "R", { name: "R" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
     assert.equal(Object.prototype.hasOwnProperty.call(raw, "cliPriority"), false);
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder", "codearts"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder"]);
     preview = buildLanePreview("main", state.mergedCfg, {});
     assert.equal(preview.activeChain[0].cli, "codebuddy");
   } finally {
@@ -1543,7 +1542,7 @@ test("renderScreen renders Tab1 priority column and title in zh/en within 76x16,
       path.join(homeDir, ".agent-router.json"),
       JSON.stringify({
         extends: presetDefaultPath,
-        cliPriority: ["qoder", "codebuddy", "codearts"],
+        cliPriority: ["qoder", "codebuddy"],
       }),
       "utf8"
     );
@@ -1571,8 +1570,8 @@ test("renderScreen renders Tab1 priority column and title in zh/en within 76x16,
         assert.ok(
           plain.includes(
             lang === "zh"
-              ? "优先: qoder > codebuddy > codearts"
-              : "Priority: qoder > codebuddy > codearts"
+              ? "优先: qoder > codebuddy"
+              : "Priority: qoder > codebuddy"
           ),
           `${lang} @ ${cols}x${rows}: priority title missing`
         );
@@ -2122,7 +2121,7 @@ test("renderScreen Tab2/Tab3 show bilingual short lane/profile descriptions and 
     );
     assert.ok(zhProfiles.includes("质量优先，按序回退"), "zh tab3 missing quality desc");
     assert.ok(zhProfiles.includes("省分：低档+降思考"), "zh tab3 missing budget desc");
-    assert.ok(zhProfiles.includes("优先耗 CodeArts 池"), "zh tab3 missing drain desc");
+    assert.ok(zhProfiles.includes("优先耗 Qoder 池"), "zh tab3 missing drain desc");
     assert.ok(zhProfiles.includes("自定策略说明"), "zh tab3 missing custom profile desc");
 
     const enProfiles = stripAnsi(
@@ -2131,7 +2130,7 @@ test("renderScreen Tab2/Tab3 show bilingual short lane/profile descriptions and 
     assert.ok(enProfiles.includes("Purpose"), "en tab3 missing Purpose header");
     assert.ok(enProfiles.includes("Quality first, fallback"), "en tab3 missing quality desc");
     assert.ok(enProfiles.includes("Budget: low tier & cap"), "en tab3 missing budget desc");
-    assert.ok(enProfiles.includes("Drain CodeArts pool"), "en tab3 missing drain desc");
+    assert.ok(enProfiles.includes("Drain Qoder pool"), "en tab3 missing drain desc");
     assert.ok(enProfiles.includes("自定策略说明"), "en tab3 missing custom profile desc");
     assert.equal(enProfiles.includes("质量优先，按序回退"), false, "en tab3 leaked zh desc");
   } finally {
