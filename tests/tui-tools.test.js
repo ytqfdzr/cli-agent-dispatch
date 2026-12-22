@@ -143,7 +143,7 @@ test("incremental writes never solidify defaultCfg and mapping edits leave lanes
   assert.deepEqual(defaultCfg.lanes, baselineLanes);
   next[1].contextWindow = "1m";
   assert.equal(raw.lanes.main.candidates[1].contextWindow, "200k");
-  assert.equal(defaultCfg.lanes.main.candidates[1], "minimax-m4");
+  assert.equal(defaultCfg.lanes.main.candidates[1], "deepseek-flash-1017");
 });
 
 test("toggle helpers, adapter upsert/delete, lane meta and profile helpers work incrementally", () => {
@@ -1485,26 +1485,36 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     const state = createInitialState({ workDir, homeDir, cooldownFile, env: {} });
     state.activeTab = "platforms";
     state.subView = null;
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
+      "codebuddy",
+      "qoder",
+      "codearts",
+      "codex",
+    ]);
 
     state.selAdapter = 1;
     handleKeypress(state, "p", { name: "p" });
     let raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
     assert.equal(state.selAdapter, 0);
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["qoder", "codebuddy"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
+      "qoder",
+      "codebuddy",
+      "codearts",
+      "codex",
+    ]);
     let preview = buildLanePreview("main", state.mergedCfg, {});
     assert.equal(preview.activeChain[0].cli, "qoder");
 
     // j moves selected platform up; k moves it down.
     handleKeypress(state, "j", { name: "j" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
     assert.equal(state.selAdapter, 0);
 
     handleKeypress(state, "k", { name: "k" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "codex"]);
     assert.equal(state.selAdapter, 1);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[1], "qoder");
     preview = buildLanePreview("main", state.mergedCfg, {});
@@ -1512,19 +1522,24 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
 
     handleKeypress(state, "J", { name: "J" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
     assert.equal(state.selAdapter, 0);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[0], "qoder");
 
     handleKeypress(state, "K", { name: "K" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "codex"]);
     assert.equal(state.selAdapter, 1);
 
     handleKeypress(state, "R", { name: "R" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
     assert.equal(Object.prototype.hasOwnProperty.call(raw, "cliPriority"), false);
-    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), ["codebuddy", "qoder"]);
+    assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
+      "codebuddy",
+      "qoder",
+      "codearts",
+      "codex",
+    ]);
     preview = buildLanePreview("main", state.mergedCfg, {});
     assert.equal(preview.activeChain[0].cli, "codebuddy");
   } finally {
@@ -2150,6 +2165,9 @@ test("T10 Tab2 candidate footer shows override note in zh/en and keeps geometry 
       "utf8"
     );
     const state = createInitialState({ workDir, homeDir, cooldownFile, env: {} });
+    for (const [name, lane] of Object.entries(state.mergedCfg.lanes)) {
+      lane.description = `Lane ${name}`;
+    }
     state.activeTab = "models";
     state.laneMode = "lanes";
     state.modal = null;
@@ -2248,9 +2266,10 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       previewPart.includes("deepseek-flash-1214 (+1): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash"),
       `main deepseek expansion missing: ${previewPart}`
     );
-    assert.ok(
-      previewPart.includes("minimax-m4 (+1): ① codebuddy:minimax-m4 → ② qoder:MiniMax-M4"),
-      `main minimax expansion missing: ${previewPart}`
+    assert.equal(
+      previewPart.includes("minimax-m4"),
+      false,
+      "single-platform Qoder candidate must not be expanded in the preview"
     );
     assert.equal(
       previewPart.includes("deepseek-flash-1017"),

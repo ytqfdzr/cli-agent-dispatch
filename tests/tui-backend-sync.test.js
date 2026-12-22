@@ -164,16 +164,15 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     assert.equal(state.presetError, null);
     assert.ok(state.activePresets.length >= 1);
 
-    // Tab1 shows 2 platforms.
+    // Tab1 shows the four configured platforms.
     press(state, "1", { name: "1" });
     const adapterNames = Object.keys(state.mergedCfg.adapters || {});
-    assert.equal(adapterNames.length, 2);
-    assert.deepEqual([...adapterNames].sort(), ["codebuddy", "qoder"]);
+    assert.deepEqual(adapterNames, ["codebuddy", "qoder", "codearts", "codex"]);
 
-    // Tab2 shows 11 logical models and 7 lanes.
+    // Tab2 shows the configured logical models and lanes.
     press(state, "2", { name: "2" });
-    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 11);
-    assert.equal(Object.keys(state.mergedCfg.lanes || {}).length, 7);
+    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 15);
+    assert.equal(Object.keys(state.mergedCfg.lanes || {}).length, 8);
 
     // Edit model mapping: m -> e -> Ctrl+S.
     press(state, "1", { name: "1" });
@@ -274,7 +273,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
       cooldownFile,
       presets: [mockPresetPath],
     });
-    assert.equal(Object.keys(state.mergedCfg.adapters).length, 2);
+    assert.equal(Object.keys(state.mergedCfg.adapters).length, 4);
     assert.equal(state.presetError, null);
 
     // Mapping subview edit (openMappingForm).
@@ -358,11 +357,14 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
   }
 });
 
-test("default preset flags and ADAPTER_PRESETS are aligned", () => {
+test("default preset adapter flags match the selected CLI capabilities", () => {
   const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
   assert.equal(preset.adapters.codebuddy.effortFlag, "--effort");
   assert.equal(preset.adapters.codebuddy.contextFlag, "--context-window");
-  assert.equal(preset.adapters.qoder.contextFlag, "--context-window");
+  assert.equal(preset.adapters.qoder.contextFlag, "");
+  assert.equal(preset.adapters.codearts.effortFlag, "--variant");
+  assert.equal(preset.adapters.codearts.attachFlag, "-f");
+  assert.equal(preset.adapters.codex.effortFlag, "-c");
 
   for (const key of [
     "codebuddy",
