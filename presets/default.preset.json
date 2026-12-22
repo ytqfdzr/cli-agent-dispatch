@@ -1,83 +1,113 @@
 {
   "meta": {
     "name": "default-cn-multi-cli",
-    "version": "1.0.0",
-    "description": "国产双 CLI（CodeBuddy / Qoder）7 泳道默认模型定位包"
+    "version": "2.0.0",
+    "description": "四 CLI 池（CodeBuddy / Qoder / Huawei CodeArts / Codex CLI）8 泳道默认模型定位包"
   },
   "commanderHints": [
-    "常规 85% 编码与外部排错优先走 main；只读侦察与日志压噪走 scout；从零重型构筑走 heavy-build；前端布局优先 ui-layout",
-    "数据处理与 Rust 调优走 data-opt；截图/录屏初诊走 flash-video（带 --attach）；原生音视频全模态走 multimodal",
-    "熔断升级：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli/--exclude-model），仍失败则由主指挥层接管"
+    "常规 85% 编码与外部排错优先走 main（1214 主力；小改可传 --context 200k 控费）；只读侦察与日志压噪走 scout；算法/数据处理/Rust 与轻量调优走 algo-opt",
+    "UI 布局、3D 渲染、动效与空间建模优先走 ui-visual（MiniMax-M4）；main(1214) 熔断时先用 heavy-alt 异构试探 1 轮（禁派 Metal 底层）；带 --attach 的截图/录屏快修走 flash-video，含音频全模态走 multimodal",
+    "S 级终极攻坚（复杂 Debug、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移）与外部熔断收尾统一升级 apex（Codex GPT-6.3 Astra）；Apple Metal 底层留给指挥层 Opus 5.5",
+    "熔断升级：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli / --exclude-model），仍失败则升级 apex 或由主指挥层接管；平台偏好优先用 cliPriority / --cli-priority 软优先调度"
   ],
   "disabledClis": [],
   "disabledModels": [],
-  "defaultCliPriority": ["codebuddy", "qoder"],
+  "defaultCliPriority": [
+    "codebuddy",
+    "qoder",
+    "codearts",
+    "codex"
+  ],
   "models": {
     "hy4flash-free": {
-      "description": "零成本免费侦察与机械改码模型",
+      "description": "CodeBuddy 零成本免费侦察与机械样板模型（只读扫描/压日志/Lint/Mock，严禁复杂业务逻辑）",
       "tier": "free",
       "reasoningEffort": "high",
       "contextWindow": "1m"
     },
     "hy4flash": {
-      "description": "低成本高速侦察与样板改码模型",
+      "description": "CodeBuddy 低成本高速侦察与样板改码模型",
+      "tier": "low",
+      "reasoningEffort": "low",
+      "contextWindow": "400k"
+    },
+    "openpangu-2.1-pro": {
+      "description": "华为 CodeArts 最低倍率纯文本模型：只读侦察、压日志与机械样板（兼实测通用代码上限）",
       "tier": "low",
       "reasoningEffort": "low",
       "contextWindow": "400k"
     },
     "qwen3.8-flash": {
-      "description": "通义千问低档快速模型",
+      "description": "Qoder 低档快速模型：侦察、录屏/截图快修与批量单测",
       "tier": "low",
       "reasoningEffort": "low",
       "contextWindow": "400k"
     },
     "deepseek-flash-1214": {
-      "description": "主力全能编码与外部首选 Debug 模型",
+      "description": "国产全能王（1214）：常规业务、复杂交互应用、系统架构与外部首选 Debug；不支持原生视频/音频，UI Layout 偏弱",
+      "tier": "low",
+      "reasoningEffort": "high",
+      "contextWindow": "400k"
+    },
+    "deepseek-flash-1017": {
+      "description": "CodeArts 1017：国产第一 Rust 与数据处理（A+），仅放行常规业务/数据/GPU/Rust；禁派复杂 Debug 与硬数学",
       "tier": "low",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
     "minimax-m4": {
-      "description": "重型构筑与前端布局主力模型",
+      "description": "国产 3D 视觉与布局构筑特化王：3D 渲染、UI Layout（国产第一）、空间/机械建模与动画；禁派 Metal 底层与硬核数学",
       "tier": "mid",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
     "step-5": {
-      "description": "阶跃星辰中档通用编码模型",
+      "description": "撤出长程重型，仅保留为 ui-visual 末位短程 UI 样式微调",
       "tier": "mid",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
     "qwen4-max": {
-      "description": "通义千问中档旗舰编码模型",
+      "description": "已撤出常规泳道（仅自定义场景备用）",
       "tier": "mid",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
-    "hy4std": {
-      "description": "混元标准中档编码模型",
-      "tier": "mid",
+    "kimi-k3.1-pro": {
+      "description": "高倍率冷备：仅极少物理模拟/3D 长程且积分富余时冷备，禁入主力链与救火链",
+      "tier": "high",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
     "minimax-m3.1-flash": {
-      "description": "极速低档视频/截图初诊模型",
+      "description": "CodeBuddy 极速低档视频/截图初诊与批量单测模型",
       "tier": "low",
       "reasoningEffort": "medium",
       "contextWindow": "200k"
     },
     "glm-5.3-flash": {
-      "description": "智谱低档快速模型",
+      "description": "CodeArts/CodeBuddy 低档多模态快修模型：录屏/截图初诊与批量单测",
       "tier": "low",
       "reasoningEffort": "medium",
       "contextWindow": "200k"
     },
     "mimo-v2.6-pro": {
-      "description": "原生多模态音视频特种模型",
+      "description": "原生音视频全模态特种模型：仅含音频输入解析转代码时异步调用",
       "tier": "low",
       "reasoningEffort": "medium",
       "contextWindow": "200k"
+    },
+    "gpt-6.3-astra": {
+      "description": "S 级终极攻坚（Codex）：十项全能 92.1 断层第一，数学/算法/GPU 优化满分，图纸重建/嵌套 OS/Rust/Layout/动画全能，原生图+视频+音频",
+      "tier": "high",
+      "reasoningEffort": "medium",
+      "contextWindow": "400k"
+    },
+    "gpt-6.2-sol": {
+      "description": "Codex 中档 S 级攻坚次选（apex 回退）",
+      "tier": "mid",
+      "reasoningEffort": "medium",
+      "contextWindow": "400k"
     }
   },
   "profiles": {
@@ -91,20 +121,57 @@
     "budget": {
       "description": "全平台省分：仅筛选各平台内 free/low 档位，付费模型思考降一档，窗口封顶 200k",
       "poolPriority": [],
-      "allowedTiers": ["free", "low"],
+      "allowedTiers": [
+        "free",
+        "low"
+      ],
       "downgradeEffort": true,
       "capContext": "200k"
     },
     "drain-codebuddy": {
       "description": "优先消耗腾讯 CodeBuddy 积分池",
-      "poolPriority": ["codebuddy", "qoder"],
+      "poolPriority": [
+        "codebuddy",
+        "qoder",
+        "codearts",
+        "codex"
+      ],
       "allowedTiers": [],
       "downgradeEffort": false,
       "capContext": ""
     },
     "drain-qoder": {
       "description": "优先消耗 Qoder 积分池",
-      "poolPriority": ["qoder", "codebuddy"],
+      "poolPriority": [
+        "qoder",
+        "codebuddy",
+        "codearts",
+        "codex"
+      ],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-codearts": {
+      "description": "优先消耗 Huawei CodeArts 积分池",
+      "poolPriority": [
+        "codearts",
+        "codebuddy",
+        "qoder",
+        "codex"
+      ],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-codex": {
+      "description": "优先消耗 Codex CLI 配额池（仅 apex 泳道含 Codex 候选，其余泳道自动回退默认主力）",
+      "poolPriority": [
+        "codex",
+        "codebuddy",
+        "qoder",
+        "codearts"
+      ],
       "allowedTiers": [],
       "downgradeEffort": false,
       "capContext": ""
@@ -114,12 +181,17 @@
     "codebuddy": {
       "bin": "codebuddy",
       "baseArgs": [
-        "-p", "{prompt}",
-        "--model", "{model}",
+        "-p",
+        "{prompt}",
+        "--model",
+        "{model}",
         "-y",
-        "--max-turns", "{maxTurns}",
-        "--disallowedTools", "Bash(git commit:*),Bash(git push:*)",
-        "--output-format", "json"
+        "--max-turns",
+        "{maxTurns}",
+        "--disallowedTools",
+        "Bash(git commit:*),Bash(git push:*)",
+        "--output-format",
+        "json"
       ],
       "effortFlag": "--effort",
       "contextFlag": "--context-window",
@@ -132,25 +204,31 @@
         "deepseek-flash-1214": "deepseek-v4.1-flash",
         "minimax-m4": "minimax-m4",
         "step-5": "step-5",
-        "hy4std": "hy4std",
         "minimax-m3.1-flash": "minimax-m3.1-flash",
         "glm-5.3-flash": "glm-5.3-flash",
-        "mimo-v2.6-pro": "mimo-v2.6-pro"
+        "mimo-v2.6-pro": "mimo-v2.6-pro",
+        "kimi-k3.1-pro": "kimi-k3.1-pro"
       }
     },
     "qoder": {
       "bin": "qoder",
       "baseArgs": [
-        "-p", "{prompt}",
-        "-m", "{model}",
-        "-w", "{workDir}",
+        "-p",
+        "{prompt}",
+        "-m",
+        "{model}",
+        "-w",
+        "{workDir}",
         "--yolo",
-        "--max-turns", "{maxTurns}",
-        "--disallowed-tools", "Bash(git commit:*),Bash(git push:*)",
-        "-o", "json"
+        "--max-turns",
+        "{maxTurns}",
+        "--disallowed-tools",
+        "Bash(git commit:*),Bash(git push:*)",
+        "-o",
+        "json"
       ],
       "effortFlag": "--reasoning-effort",
-      "contextFlag": "--context-window",
+      "contextFlag": "",
       "attachFlag": "--attachment",
       "positionalPrompt": false,
       "quotaErrorRegex": "",
@@ -162,50 +240,185 @@
         "qwen4-max": "Qwen4-Max",
         "mimo-v2.6-pro": "MiMo-V2.6-Pro"
       }
+    },
+    "codearts": {
+      "bin": "codearts",
+      "baseArgs": [
+        "run",
+        "--model",
+        "{model}",
+        "--auto",
+        "--format",
+        "json"
+      ],
+      "effortFlag": "--variant",
+      "contextFlag": "",
+      "attachFlag": "-f",
+      "positionalPrompt": true,
+      "quotaErrorRegex": "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
+      "models": {
+        "openpangu-2.1-pro": "OpenPangu-2.1-Pro",
+        "deepseek-flash-1017": "DeepSeek-V4.1-Flash-1017",
+        "glm-5.3-flash": "GLM-5.3-Flash",
+        "kimi-k3.1-pro": "Kimi-3.1-Pro"
+      }
+    },
+    "codex": {
+      "bin": "codex",
+      "baseArgs": [
+        "exec",
+        "--model",
+        "{model}",
+        "--sandbox",
+        "workspace-write",
+        "--ask-for-approval",
+        "never",
+        "--json"
+      ],
+      "effortFlag": "-c",
+      "effortTemplate": "model_reasoning_effort={effort}",
+      "contextFlag": "",
+      "attachFlag": "-i",
+      "positionalPrompt": true,
+      "quotaErrorRegex": "(usage limit|rate limit|insufficient_quota|Not logged in|429)",
+      "models": {
+        "gpt-6.3-astra": "gpt-6.3-astra",
+        "gpt-6.2-sol": "gpt-6.2-sol"
+      }
     }
   },
   "lanes": {
     "scout": {
-      "description": "零成本/低分只读侦察、提代码坐标、压万行编译日志与机械样板改码（严禁复杂逻辑）",
+      "description": "零成本/低分侦察兵：全库只读扫描、提取精确行号坐标、压缩万行编译日志、补注释/Lint/Mock（严禁承接复杂业务逻辑）",
       "maxTurns": 15,
-      "cliPriority": ["codebuddy", "qoder"],
-      "candidates": ["hy4flash-free", "hy4flash", "qwen3.8-flash"]
+      "cliPriority": [
+        "codebuddy",
+        "codearts",
+        "qoder",
+        "codex"
+      ],
+      "candidates": [
+        "hy4flash-free",
+        "hy4flash",
+        "openpangu-2.1-pro",
+        "qwen3.8-flash"
+      ]
     },
     "main": {
-      "description": "85% 全能编码与外部首选 Debug 主力（1214 扛日常与排错）",
+      "description": "85% 高频全能主力：常规功能、大模块开发、复杂交互应用、系统架构、单测与外部首选 Debug（1214 主力；CA 1017 仅放行常规业务，禁派复杂 Debug 与硬数学）",
       "maxTurns": 25,
-      "cliPriority": ["codebuddy", "qoder"],
-      "candidates": ["deepseek-flash-1214", "minimax-m4"]
+      "cliPriority": [
+        "codebuddy",
+        "qoder",
+        "codearts",
+        "codex"
+      ],
+      "candidates": [
+        "deepseek-flash-1214",
+        "deepseek-flash-1017",
+        {
+          "cli": "qoder",
+          "model": "minimax-m4"
+        }
+      ]
     },
-    "heavy-build": {
-      "description": "从零构筑、科学计算、动画交互与视频重型开发（禁派 Metal 底层任务）",
-      "maxTurns": 40,
-      "cliPriority": ["qoder", "codebuddy"],
-      "candidates": ["minimax-m4", "step-5"]
-    },
-    "ui-layout": {
-      "description": "前端布局与页面还原主力（国产以 M4 布局最优，极难界面直接升指挥层 Opus 5.5）",
+    "algo-opt": {
+      "description": "算法、数据处理、Rust 与轻量调优：1214 数学/优化优势 + 1017 国产第一 Rust 与数据处理；深度优化触顶直接升 apex",
       "maxTurns": 30,
-      "cliPriority": ["qoder", "codebuddy"],
-      "candidates": ["minimax-m4", "step-5", "qwen4-max"]
+      "cliPriority": [
+        "codebuddy",
+        "qoder",
+        "codearts",
+        "codex"
+      ],
+      "candidates": [
+        "deepseek-flash-1214",
+        "deepseek-flash-1017"
+      ]
     },
-    "data-opt": {
-      "description": "数据处理、Rust 工程与常规性能调优（严禁用于前端布局；深度优化直交 Hydrogen/Neon）",
+    "ui-visual": {
+      "description": "UI 布局、3D 渲染、动效与空间几何建模：MiniMax-M4 主力，Step-5 退居末位仅做短程 UI 微调；极难排版直接升 apex",
       "maxTurns": 30,
-      "cliPriority": ["codebuddy", "qoder"],
-      "candidates": ["deepseek-flash-1214", "hy4std"]
+      "cliPriority": [
+        "qoder",
+        "codebuddy",
+        "codearts",
+        "codex"
+      ],
+      "candidates": [
+        "minimax-m4",
+        {
+          "cli": "codebuddy",
+          "model": "deepseek-flash-1214"
+        },
+        {
+          "cli": "qoder",
+          "model": "step-5"
+        }
+      ]
+    },
+    "heavy-alt": {
+      "description": "低成本异构破局与视频重型：仅作 main(1214) 熔断时异构换脑子 1 轮试探及带操作录屏的视频重型开发；禁派 Metal 底层任务，试探失败直接升 apex",
+      "maxTurns": 30,
+      "cliPriority": [
+        "qoder",
+        "codebuddy",
+        "codearts",
+        "codex"
+      ],
+      "candidates": [
+        "minimax-m4",
+        {
+          "cli": "codebuddy",
+          "model": "kimi-k3.1-pro"
+        }
+      ]
     },
     "flash-video": {
-      "description": "操作录屏/截图 Bug 初诊、图表解析与低分批量单测",
+      "description": "视觉/录屏快修与低分批量单测：补齐 1214 无原生视频能力的短板；携带 --attach 时自动筛选支持附件的 CodeArts(-f) 或 Qoder(--attachment)",
       "maxTurns": 20,
-      "cliPriority": ["codebuddy", "qoder"],
-      "candidates": ["minimax-m3.1-flash", "glm-5.3-flash", { "model": "qwen3.8-flash", "reasoningEffort": "medium", "contextWindow": "200k" }]
+      "cliPriority": [
+        "codearts",
+        "codebuddy",
+        "qoder",
+        "codex"
+      ],
+      "candidates": [
+        "minimax-m3.1-flash",
+        "glm-5.3-flash",
+        {
+          "model": "qwen3.8-flash",
+          "reasoningEffort": "medium",
+          "contextWindow": "200k"
+        }
+      ]
     },
     "multimodal": {
-      "description": "原生音频+视频全模态特种兵（仅含音频输入时异步调用）",
+      "description": "常规低价音视频全模态特种兵：仅含音频输入解析转代码时异步调用；高难音视频工程直接升 apex",
       "maxTurns": 15,
-      "cliPriority": ["qoder", "codebuddy"],
-      "candidates": ["mimo-v2.6-pro"]
+      "cliPriority": [
+        "qoder",
+        "codebuddy",
+        "codearts",
+        "codex"
+      ],
+      "candidates": [
+        "mimo-v2.6-pro"
+      ]
+    },
+    "apex": {
+      "description": "S 级终极攻坚与熔断收尾：Rust 硬工程、复杂 UI Layout、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移、全模态硬骨头；Apple Metal 底层仍留给 Opus 5.5",
+      "maxTurns": 40,
+      "cliPriority": [
+        "codex",
+        "codebuddy",
+        "qoder",
+        "codearts"
+      ],
+      "candidates": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol"
+      ]
     }
   }
 }
