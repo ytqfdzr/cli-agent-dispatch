@@ -2328,3 +2328,79 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test("package.json exposes agent-router-tui bin, files whitelist, and LF shebangs", () => {
+  const repoRoot = path.resolve(__dirname, "..");
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")
+  );
+  assert.equal(
+    pkg.bin["agent-router"],
+    "./skills/multi-cli-agent-router/scripts/dispatch.js"
+  );
+  assert.equal(pkg.bin["agent-router-tui"], "./tools/tui.js");
+  assert.ok(Array.isArray(pkg.files));
+  for (const requiredEntry of ["skills/", "tools/", "presets/"]) {
+    assert.ok(
+      pkg.files.includes(requiredEntry),
+      `package.json files missing ${requiredEntry}`
+    );
+  }
+
+  for (const relBin of Object.values(pkg.bin)) {
+    const absBin = path.resolve(repoRoot, relBin);
+    assert.ok(fs.existsSync(absBin), `bin target missing: ${relBin}`);
+    const firstLine = fs.readFileSync(absBin, "utf8").split("\n")[0];
+    assert.equal(
+      firstLine.replace(/\r$/, ""),
+      "#!/usr/bin/env node",
+      `bin target missing node shebang: ${relBin}`
+    );
+  }
+
+  const tuiFirstLine = fs
+    .readFileSync(path.join(repoRoot, "tools", "tui.js"), "utf8")
+    .split("\n")[0];
+  assert.equal(tuiFirstLine, "#!/usr/bin/env node");
+  assert.ok(HELP_TEXT.includes("agent-router-tui"));
+});
+
+test("Tab3 import preset defaults to bundled preset with copyToLocal enabled outside repo", () => {
+  const workDir = makeTempDir("tui-bundled-preset-work-");
+  const homeDir = makeTempDir("tui-bundled-preset-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  const bundledDefault = path.resolve(
+    __dirname,
+    "..",
+    "presets",
+    "default.preset.json"
+  );
+  try {
+    const state = createInitialState({ workDir, homeDir, cooldownFile });
+    state.activeTab = "profiles";
+
+    handleKeypress(state, "i", { name: "i" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "preset-import");
+    const presetField = state.modal.fields.find((f) => f.key === "presetPath");
+    const copyField = state.modal.fields.find((f) => f.key === "copyToLocal");
+    assert.equal(presetField.value, bundledDefault);
+    assert.equal(copyField.value, true);
+
+    handleKeypress(state, "s", { name: "s", ctrl: true });
+    assert.equal(state.modal, null);
+    assert.equal(state.presetError, null);
+    const copiedPreset = path.join(
+      homeDir,
+      ".agent-router",
+      "presets",
+      "default.preset.json"
+    );
+    assert.ok(fs.existsSync(copiedPreset));
+    assert.equal(state.rawTarget.extends, copiedPreset);
+    assert.ok(state.mergedCfg.lanes.main);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

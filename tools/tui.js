@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 "use strict";
 
 const fs = require("node:fs");
@@ -25,7 +26,8 @@ const TIERS = ["free", "low", "mid", "high"];
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CONTEXT_OPTIONS = ["200k", "400k", "1m"];
 
-const HELP_TEXT = `Usage: node ./tools/tui.js [--local] [--dir <path>] [--preset <path>] [--theme <mono|dark|light>] [--ascii|--unicode] [--lang <zh|en>] [--help]
+const HELP_TEXT = `Usage: agent-router-tui [--local] [--dir <path>] [--preset <path>] [--theme <mono|dark|light>] [--ascii|--unicode] [--lang <zh|en>] [--help]
+   or: node ./tools/tui.js [options]
 
 零依赖原生 ANSI 终端配置台（默认操作 ~/.agent-router.json）。
   --local        编辑当前工作目录下的 .specs/router.config.json
@@ -49,7 +51,7 @@ const HELP_TEXT = `Usage: node ./tools/tui.js [--local] [--dir <path>] [--preset
 const THEME_VALUES = ["mono", "dark", "light"];
 
 const NON_TTY_MESSAGE =
-  "当前为非交互终端（stdin/stdout 不是 TTY），TUI 无法启动。请在交互式终端运行 npm run tui（或 npm run tui -- --local），也可以直接编辑 ~/.agent-router.json。\n";
+  "当前为非交互终端（stdin/stdout 不是 TTY），TUI 无法启动。请在交互式终端运行 agent-router-tui 或 npm run tui（加 --local 编辑项目级配置），也可以直接编辑 ~/.agent-router.json。\n";
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -1400,9 +1402,14 @@ function openImportPresetForm(state) {
     "default.preset.json"
   );
   let presetPath = "";
+  let copyByDefault = false;
   try {
-    if (fs.existsSync(localDefault)) presetPath = localDefault;
-    else if (fs.existsSync(repoDefault)) presetPath = repoDefault;
+    if (fs.existsSync(localDefault)) {
+      presetPath = localDefault;
+    } else if (fs.existsSync(repoDefault)) {
+      presetPath = repoDefault;
+      copyByDefault = true;
+    }
   } catch {}
   openModal(state, {
     type: "form",
@@ -1411,7 +1418,7 @@ function openImportPresetForm(state) {
     fields: [
       makeField("presetPath", tr(state, "form.field.presetPath"), presetPath),
       makeField("mode", tr(state, "form.field.importMode"), "replace", "enum", ["replace", "append"]),
-      makeField("copyToLocal", tr(state, "form.field.copyToPresets"), false, "bool"),
+      makeField("copyToLocal", tr(state, "form.field.copyToPresets"), copyByDefault, "bool"),
     ],
     focusIndex: 0,
     editing: false,

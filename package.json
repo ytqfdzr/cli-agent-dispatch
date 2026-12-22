@@ -7,8 +7,16 @@
     "node": ">=18.0.0"
   },
   "bin": {
-    "agent-router": "./skills/multi-cli-agent-router/scripts/dispatch.js"
+    "agent-router": "./skills/multi-cli-agent-router/scripts/dispatch.js",
+    "agent-router-tui": "./tools/tui.js"
   },
+  "files": [
+    "skills/",
+    "tools/",
+    "presets/",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test tests/*.test.js",
     "doctor": "node ./skills/multi-cli-agent-router/scripts/dispatch.js --doctor",

@@ -1,0 +1,3 @@
+# Keep Node CLI bin entrypoints LF so #!/usr/bin/env node works on macOS/Linux
+tools/tui.js text eol=lf
+skills/multi-cli-agent-router/scripts/dispatch.js text eol=lf

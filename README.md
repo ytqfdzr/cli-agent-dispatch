@@ -35,13 +35,28 @@
   npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
   ```
   或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.gemini/config/skills/`），通过手写 `~/.agent-router.json`（使用 `extends` 导入定位包或直接声明配置）定制。仅装单 Skill 时，使用 `--preset <path>` 或 `~/.agent-router.json` 的 `extends` 引入定位包。
-- **方式 B：安装 Skill + 独立零依赖 TUI 配置台（推荐，0 额外 Skill Token）**
-  ```bash
-  git clone https://github.com/ytqfdzr/cli-agent-dispatch.git
-  cd cli-agent-dispatch
-  npm run tui
-  ```
-  同时按方式 A 安装 `skills/multi-cli-agent-router/` 为 Agent Skill；`tools/` 下的 TUI 独立于 `skills/` 目录，不增加任何 Skill Token，两者共享同一份 `~/.agent-router.json`。在 TUI 的 Tab 3 按 `i` 即可导入 `presets/default.preset.json`。
+- **方式 B：安装 Skill + 独立零依赖 TUI 配置台（推荐，免克隆仓库、0 额外 Skill Token）**
+  - 先按方式 A 安装纯后端 Skill：
+    ```bash
+    npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
+    ```
+  - **免 `git clone` 全局安装命令行与 TUI（推荐）**：
+    ```bash
+    npm i -g github:ytqfdzr/cli-agent-dispatch
+    agent-router-tui
+    ```
+    安装后会提供全局命令 `agent-router-tui`（启动可视化配置台）与 `agent-router`（无头派单 CLI）。在任意项目目录均可直接运行 `agent-router-tui`（加 `--local` 编辑当前项目的 `.specs/router.config.json`）。
+  - **或免安装临时运行 TUI**：
+    ```bash
+    npx -p github:ytqfdzr/cli-agent-dispatch agent-router-tui
+    ```
+  - **或在本地克隆仓库开发运行**：
+    ```bash
+    git clone https://github.com/ytqfdzr/cli-agent-dispatch.git
+    cd cli-agent-dispatch
+    npm run tui
+    ```
+  `tools/` 下的 TUI 独立于 `skills/` 目录，不增加任何 Skill Token，两者共享同一份 `~/.agent-router.json`。在 TUI 的 Tab 3 按 `i` 即可一键导入包内置的 `default.preset.json`（在非仓库目录启动时默认勾选复制到 `~/.agent-router/presets/`，即使通过 `npx` 临时运行也可持久化生效）。
 
 ### 2. 已适配的 CLI 平台
 
@@ -62,13 +77,15 @@
 
 ### 3. 环境体检与查看泳道
 ```bash
-# 扫描本机已安装的 CLI
+# 全局安装后可直接在任意目录运行：
+agent-router --doctor
+agent-router --list-lanes
+agent-router-tui               # 编辑全局 ~/.agent-router.json
+agent-router-tui --local       # 编辑当前项目的 .specs/router.config.json
+
+# 若在克隆的仓库目录内运行，也可使用 npm 脚本：
 npm run doctor
-
-# 纯框架模式（未导入定位包）会提示导入方式；带官方默认定位包查看全部泳道与策略
 node ./skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --list-lanes
-
-# 启动零依赖 TUI 配置台（加 -- --local 编辑项目级 .specs/router.config.json，支持 --dir / --preset）
 npm run tui
 ```
 
@@ -144,8 +161,8 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
 
 2. **TUI 一键导入 / 脱敏导出**
 
-   在 `npm run tui` 的 **Tab 3（Profiles & Cooldown）**：
-   - 按 `i` 打开“导入模型定位包”表单：默认预填 `<workDir>/presets/default.preset.json`（存在时），可选 `replace`（替换）或 `append`（数组去重叠加），可选复制到 `~/.agent-router/presets/`。
+   在 `agent-router-tui`（或 `npm run tui`）的 **Tab 3（Profiles & Cooldown）**：
+   - 按 `i` 打开“导入模型定位包”表单：若当前工作目录存在 `presets/default.preset.json` 则默认预填该文件，否则自动预填包内置的 `default.preset.json` 并默认勾选复制到 `~/.agent-router/presets/`（避免依赖临时 `npx` 缓存路径）；可选 `replace`（替换）或 `append`（数组去重叠加）。
    - 按 `x` 打开“导出脱敏定位包”表单：默认输出 `./my-router.preset.json`，可填写名称与描述。导出时会自动剔除 `disabledClis`、`disabledModels`、`hooks`，并把含路径分隔符的 `adapter.bin`（如 `C:\Users\...\qoder.cmd`）还原为纯命令名（如 `qoder`）。
 
 3. **命令行临时指定 `--preset`**
