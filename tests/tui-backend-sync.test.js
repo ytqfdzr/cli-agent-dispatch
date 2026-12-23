@@ -388,7 +388,7 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   assert.equal(ADAPTER_PRESETS.codearts.positionalPrompt, true);
   assert.equal(
     ADAPTER_PRESETS.codearts.quotaErrorRegex,
-    "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)"
+    "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")"
   );
   for (const key of ["codebuddy", "qoder"]) {
     assert.deepEqual(

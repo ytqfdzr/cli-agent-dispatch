@@ -78,6 +78,7 @@ export CODEARTS_CLI_SK="your-sk"
 ### 4.5 模型 ID 格式与 `--variant`
 
 - CodeArts 的模型 ID 采用 `provider/model` 格式，不要猜测模型名；先运行 `codearts models` 获取本账号真实可用的模型 ID。
+- 模型 ID 必须是 `codearts models` 输出的 `huaweicloud-maas/<id>` 全称且小写（例如 `huaweicloud-maas/deepseek-v4.1-flash-1017`）；缺少前缀或大小写不符时 `codearts run` 可能以 exit=0 输出 `ProviderModelNotFoundError`，被路由器伪成功正则拦截。
 - 获取后用 `npm run tui` 在适配器模型映射中填入真实 ID 并执行探活。
 - `--variant` 用于思考深度档位，不同模型对 `--variant` 的支持或取值可能不同；若某模型不兼容，可在 `adapters.codearts.models` 中按模型对象配置或调整候选的 `reasoningEffort`，必要时去掉对应档位。
 
@@ -92,6 +93,14 @@ export CODEARTS_CLI_SK="your-sk"
   - 伪成功会进入失败回退流程，命中平台级错误特征时记录 `<cli>:*` 冷却并顺延下一候选；
   - 若已是最后一级候选，路由器以非 0 退出码 `1` 结束并打印“伪成功/认证或额度错误”，绝不以 `0` 伪装成功；
   - `npm run tui` 的两阶段探活同样将“退出码 0 但命中认证/额度特征”判为 `WARN`，不会误报 `PASS`。
+
+### 4.7 实测要点
+
+- `--auto` 沙箱允许写文件、允许执行命令，但网络策略为 `deny_all`（需要联网的任务需另行评估权限模式）。
+- `-f` 为 yargs `[array]` 参数，带附件时若直接追加位置 Prompt 会被吞为文件名并报 `File not found: <prompt>`；路由器在带附件且 `positionalPrompt` 为真时会自动在 Prompt 前插入 `--`。
+- 图片附件会触发 CodeArts 内置 `analyzeImage` 工具而非模型原生多模态，耗时较长；纯文本附件正常。
+- CodeArts 对不支持的 `--variant` 档位不会报错（静默忽略或按默认执行）。
+- `codearts.cmd` 默认可能弹出交互式自动升级提示并等待 stdin；路由器已为派单子进程关闭 stdin（`stdio: ["ignore", "pipe", "pipe"]`）规避卡死，并优先解析 `.exe`/`.cmd` 可执行文件。
 
 ## 5. 接入自定义 CLI（`opencode` / `claude` / `codex` / `gemini` 等）
 

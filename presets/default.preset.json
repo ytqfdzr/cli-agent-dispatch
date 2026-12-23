@@ -255,12 +255,12 @@
       "contextFlag": "",
       "attachFlag": "-f",
       "positionalPrompt": true,
-      "quotaErrorRegex": "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
+      "quotaErrorRegex": "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")",
       "models": {
-        "openpangu-2.1-pro": "OpenPangu-2.1-Pro",
-        "deepseek-flash-1017": "DeepSeek-V4.1-Flash-1017",
-        "glm-5.3-flash": "GLM-5.3-Flash",
-        "kimi-k3.1-pro": "Kimi-3.1-Pro"
+        "openpangu-2.1-pro": "huaweicloud-maas/openpangu-2.1-pro",
+        "deepseek-flash-1017": "huaweicloud-maas/deepseek-v4.1-flash-1017",
+        "glm-5.3-flash": "huaweicloud-maas/glm-5.3-flash",
+        "kimi-k3.1-pro": "huaweicloud-maas/kimi-k3.1-pro"
       }
     },
     "codex": {

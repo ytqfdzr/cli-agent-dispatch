@@ -934,6 +934,187 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
   }
 });
 
+// ---------------------------------------------------------------------------
+// T11 auto trust guardrails / locking / qoder-cn resolution
+// ---------------------------------------------------------------------------
+
+test("T11 isUnsafeAutoTrustDir blocks root and homeDir but allows project and temp subdirs", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-unsafe-");
+  try {
+    assert.equal(tm.isUnsafeAutoTrustDir("", homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir("   ", homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir("/", homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir("C:\\", homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir("C:/", homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir(homeDir, homeDir), true);
+    assert.equal(tm.isUnsafeAutoTrustDir(path.join(homeDir, "subdir"), homeDir), false);
+    assert.equal(tm.isUnsafeAutoTrustDir(workDir, homeDir), false);
+    assert.equal(tm.isUnsafeAutoTrustDir(path.join(workDir, "sub", "deep"), homeDir), false);
+    const tmpSub = path.join(os.tmpdir(), "agent-router-probe-test-sub");
+    assert.equal(tm.isUnsafeAutoTrustDir(tmpSub, homeDir), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T11 resolveTrustIdsForCli resolves qoder/qoder-cn and codearts adapters", () => {
+  const { root, homeDir } = setupDirs("trust-resolve-");
+  try {
+    assert.deepEqual(tm.resolveTrustIdsForCli("qoder", { bin: "qoder" }, homeDir), ["qoder"]);
+    assert.deepEqual(
+      tm.resolveTrustIdsForCli("qoder", undefined, homeDir),
+      ["qoder"]
+    );
+    fs.mkdirSync(path.join(homeDir, ".qoder-cn"), { recursive: true });
+    assert.deepEqual(
+      tm.resolveTrustIdsForCli("qoder", { bin: "qoder" }, homeDir),
+      ["qoder", "qoder-cn"]
+    );
+    assert.deepEqual(
+      tm.resolveTrustIdsForCli("qoder", { bin: "qoder-cn" }, homeDir),
+      ["qoder-cn"]
+    );
+    assert.deepEqual(
+      tm.resolveTrustIdsForCli("qoder", { bin: "C:/bin/.qoder-cn/qoder.exe" }, homeDir),
+      ["qoder-cn"]
+    );
+    assert.deepEqual(tm.resolveTrustIdsForCli("codearts", { bin: "codearts" }, homeDir), [
+      "codearts",
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T11 ensureAutoTrustForCli writes minimally, skips inherited, blocks unsafe, protects corrupt JSON and locks", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-auto-");
+  try {
+    // Minimal write: only target CLI config is touched.
+    const cfg = { adapters: { codebuddy: { bin: "codebuddy" } } };
+    const res = tm.ensureAutoTrustForCli("codebuddy", cfg, workDir, { homeDir });
+    assert.equal(res.attempted, true);
+    assert.equal(res.blocked, false);
+    assert.equal(res.reason, null);
+    assert.deepEqual(res.applied, ["codebuddy"]);
+    assert.deepEqual(res.skipped, []);
+    assert.equal(res.results[0].status, "OK");
+    assert.ok(fs.existsSync(path.join(homeDir, ".codebuddy", "settings.json")));
+    assert.equal(fs.existsSync(path.join(homeDir, ".codeartsdoer")), false);
+    assert.equal(fs.existsSync(path.join(homeDir, ".qoder")), false);
+    assert.equal(fs.existsSync(path.join(homeDir, ".claude.json")), false);
+
+    // Already trusted -> skip without rewrite.
+    const again = tm.ensureAutoTrustForCli("codebuddy", cfg, workDir, { homeDir });
+    assert.deepEqual(again.applied, []);
+    assert.deepEqual(again.skipped, ["codebuddy"]);
+    assert.equal(again.results[0].message, "已信任（跳过）");
+
+    // Parent inherited trust -> skip.
+    const parentDir = path.join(workDir, "p");
+    const childDir = path.join(parentDir, "c");
+    fs.mkdirSync(childDir, { recursive: true });
+    const geminiPath = path.join(homeDir, ".gemini", "trustedFolders.json");
+    writeJson(geminiPath, {
+      [tm.normalizeTrustPath(parentDir, "native")]: "TRUST_PARENT",
+    });
+    const inherited = tm.ensureAutoTrustForCli("gemini", {}, childDir, { homeDir });
+    assert.deepEqual(inherited.applied, []);
+    assert.deepEqual(inherited.skipped, ["gemini"]);
+    assert.equal(inherited.results[0].status, "SKIP");
+    assert.equal(inherited.results[0].message, "已通过父目录继承信任（跳过）");
+    assert.equal(
+      Object.keys(readJson(geminiPath)).length,
+      1,
+      "inherited trust must not write child entry"
+    );
+
+    // Unsafe dirs blocked with no writes.
+    const blockedHome = tm.ensureAutoTrustForCli("codebuddy", cfg, homeDir, { homeDir });
+    assert.equal(blockedHome.blocked, true);
+    assert.equal(blockedHome.attempted, false);
+    assert.deepEqual(blockedHome.applied, []);
+    assert.deepEqual(blockedHome.results, []);
+    assert.equal(blockedHome.reason, "拒绝自动信任根目录或用户主目录");
+    const blockedRoot = tm.ensureAutoTrustForCli("codebuddy", cfg, "/", { homeDir });
+    assert.equal(blockedRoot.blocked, true);
+
+    // Corrupt JSON: FAIL result, no throw, bytes untouched.
+    const codeartsPath = path.join(homeDir, ".codeartsdoer", "cli-data", "settings.json");
+    fs.mkdirSync(path.dirname(codeartsPath), { recursive: true });
+    const broken = '{ "security": { "trustedFolders": [';
+    fs.writeFileSync(codeartsPath, broken, "utf8");
+    const corrupt = tm.ensureAutoTrustForCli("codearts", {}, workDir, { homeDir });
+    assert.equal(corrupt.blocked, false);
+    assert.equal(corrupt.results[0].status, "FAIL");
+    assert.equal(corrupt.results[0].ok, false);
+    assert.ok(corrupt.results[0].message.length > 0);
+    assert.deepEqual(corrupt.applied, []);
+    assert.equal(fs.readFileSync(codeartsPath, "utf8"), broken);
+
+    // Stale lock (>10s mtime) is cleaned up and write succeeds.
+    const qoderDir = path.join(root, "qoder-lock-work");
+    fs.mkdirSync(qoderDir, { recursive: true });
+    const qoderConfig = path.join(homeDir, ".qoder", "settings.json");
+    const staleLock = `${qoderConfig}.lock`;
+    fs.mkdirSync(path.dirname(qoderConfig), { recursive: true });
+    fs.writeFileSync(staleLock, JSON.stringify({ pid: 999999, ts: Date.now() - 60000 }), "utf8");
+    const oldTime = new Date(Date.now() - 60000);
+    fs.utimesSync(staleLock, oldTime, oldTime);
+    const staleRes = tm.ensureAutoTrustForCli("qoder", { adapters: { qoder: { bin: "qoder" } } }, qoderDir, {
+      homeDir,
+    });
+    assert.deepEqual(staleRes.applied, ["qoder"]);
+    assert.equal(fs.existsSync(staleLock), false);
+    assert.ok(
+      readJson(qoderConfig).permissions.trustDirectories.includes(
+        tm.normalizeTrustPath(qoderDir, "native")
+      )
+    );
+
+    // Fresh lock held by another process: waits then succeeds after release.
+    const { spawn } = require("node:child_process");
+    const claudeConfig = path.join(homeDir, ".claude.json");
+    const freshLock = `${claudeConfig}.lock`;
+    fs.writeFileSync(freshLock, JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
+    const releaser = spawn(
+      process.execPath,
+      [
+        "-e",
+        `setTimeout(() => { try { require("node:fs").rmSync(${JSON.stringify(freshLock)}, { force: true }); } catch {} }, 200);`,
+      ],
+      { stdio: "ignore" }
+    );
+    const lockedRes = tm.ensureAutoTrustForCli("claude", { adapters: { claude: { bin: "claude" } } }, qoderDir, {
+      homeDir,
+    });
+    assert.deepEqual(lockedRes.applied, ["claude"]);
+    assert.equal(fs.existsSync(freshLock), false);
+    assert.equal(readJson(claudeConfig).projects[tm.normalizeTrustPath(qoderDir, "posix-upper-drive")].hasTrustDialogAccepted, true);
+    try {
+      releaser.kill();
+    } catch {}
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T11 tools/lib/trust-manager.js re-exports the exact same surface as skill trust-manager", () => {
+  const skillTm = require("../skills/multi-cli-agent-router/scripts/trust-manager.js");
+  const toolTm = require("../tools/lib/trust-manager.js");
+  assert.deepEqual(Object.keys(toolTm).sort(), Object.keys(skillTm).sort());
+  for (const key of Object.keys(skillTm)) {
+    assert.equal(toolTm[key], skillTm[key], `export ${key} is identical reference`);
+  }
+  for (const fn of [
+    "writeJsonAtomic",
+    "isUnsafeAutoTrustDir",
+    "resolveTrustIdsForCli",
+    "ensureAutoTrustForCli",
+  ]) {
+    assert.equal(typeof skillTm[fn], "function", `missing export ${fn}`);
+  }
+});
+
 test("TUI Tab 4 confirm warns when target directory does not exist on disk", () => {
   const { root, homeDir, workDir } = setupDirs("trust-tui-missing-");
   try {

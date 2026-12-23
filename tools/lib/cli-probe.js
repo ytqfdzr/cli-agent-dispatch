@@ -10,6 +10,7 @@ const {
   buildAdapterCommand,
   resolveSpawnSpec,
 } = require("../../skills/multi-cli-agent-router/scripts/dispatch.js");
+const trustManager = require("./trust-manager.js");
 
 const PROBE_PROMPT = "Reply with OK only. Do not modify files or invoke tools.";
 const DEFAULT_PROBE_TIMEOUT_MS = 25000;
@@ -35,8 +36,26 @@ function isStructuredJsonSuccess(stdoutText) {
         return item.is_error === false && item.subtype === "success";
       }
     }
+    return false;
   } catch {}
-  return false;
+  // NDJSON event stream fallback (e.g. CodeArts / OpenCode --format json)
+  let hasStopFinish = false;
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let item;
+    try {
+      item = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isPlainObject(item)) continue;
+    if (item.type === "error") return false;
+    if (item.type === "step_finish" && isPlainObject(item.part) && item.part.reason === "stop") {
+      hasStopFinish = true;
+    }
+  }
+  return hasStopFinish;
 }
 
 const ADAPTER_PRESETS = {
@@ -111,8 +130,8 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "-f",
     positionalPrompt: true,
-    quotaErrorRegex: "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK)",
-    sampleModel: "DeepSeek-V4.1-Flash-1017",
+    quotaErrorRegex: "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")",
+    sampleModel: "huaweicloud-maas/deepseek-v4.1-flash-1017",
   },
   claude: {
     key: "claude",
@@ -205,10 +224,14 @@ function checkCliPresence(bin, opts = {}) {
       windowsHide: true,
     });
     if (!res.error && res.status === 0 && res.stdout) {
-      const first = res.stdout
+      const lines = res.stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .find(Boolean);
+        .filter(Boolean);
+      const first =
+        process.platform === "win32"
+          ? lines.find((line) => /\.(exe|cmd|bat|com)$/i.test(line)) || lines[0]
+          : lines[0];
       if (first) resolvedPath = first;
     }
   }
@@ -222,11 +245,14 @@ function checkCliPresence(bin, opts = {}) {
   }
 
   let version = "";
-  const ver = spawnSync(resolvedPath, ["--version"], {
+  const isBatchScript = /\.(cmd|bat)$/i.test(resolvedPath);
+  const versionCmd = isBatchScript && /\s/.test(resolvedPath) ? `"${resolvedPath}"` : resolvedPath;
+  const ver = spawnSync(versionCmd, ["--version"], {
     encoding: "utf8",
-    shell: false,
+    shell: isBatchScript,
     timeout: versionTimeoutMs,
     windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
   });
   if (!ver.error) {
     const text = `${ver.stdout || ""}\n${ver.stderr || ""}`.trim();
@@ -342,7 +368,22 @@ async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {})
     : { downgradeEffort: false, capContext: "" };
 
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-router-probe-"));
+  const probeCfg = { adapters: { [adapterName]: safeAdapter } };
+  let newlyTrustedIds = [];
   try {
+    if (opts.autoTrust !== false) {
+      try {
+        const trustRes = trustManager.ensureAutoTrustForCli(
+          adapterName,
+          probeCfg,
+          probeDir,
+          { homeDir: opts.homeDir }
+        );
+        newlyTrustedIds = Array.isArray(trustRes.applied) ? trustRes.applied : [];
+      } catch {
+        newlyTrustedIds = [];
+      }
+    }
     const built = buildAdapterCommand(
       candidate,
       safeAdapter,
@@ -509,6 +550,14 @@ async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {})
       });
     });
   } finally {
+    if (newlyTrustedIds.length > 0) {
+      try {
+        const entries = trustManager.buildTrustEntries(probeCfg, probeDir, opts.homeDir);
+        trustManager.removeTrustBatch(entries, newlyTrustedIds, probeDir, {
+          homeDir: opts.homeDir,
+        });
+      } catch {}
+    }
     try {
       fs.rmSync(probeDir, { recursive: true, force: true });
     } catch {}

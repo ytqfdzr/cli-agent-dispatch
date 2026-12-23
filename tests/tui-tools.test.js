@@ -1043,6 +1043,51 @@ setInterval(() => {}, 1000);
 );
 
 test(
+  "T11 probeAdapterHeadless auto-trusts probeDir during probe and cleans it up afterwards",
+  { timeout: 15000 },
+  async () => {
+    const tm = require("../tools/lib/trust-manager.js");
+    const dir = makeTempDir("tui-probe-trust-");
+    const homeDir = makeTempDir("tui-probe-trust-home-");
+    const markerFile = path.join(dir, "marker.json");
+    const settingsPath = path.join(homeDir, ".codeartsdoer", "cli-data", "settings.json");
+    const script = writeMockScript(
+      dir,
+      "trust.js",
+      `
+const fs = require("node:fs");
+let data = null;
+try { data = JSON.parse(fs.readFileSync(${JSON.stringify(settingsPath)}, "utf8")); } catch {}
+fs.writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify({ cwd: process.cwd(), settings: data }), "utf8");
+console.log("OK");
+process.exit(0);
+`
+    );
+    try {
+      const adapter = makeMockAdapter(script, { models: {} });
+      const result = await probeAdapterHeadless("codearts", adapter, "trust-model", {
+        timeoutMs: 5000,
+        homeDir,
+      });
+      assert.equal(result.status, "PASS");
+      const marker = JSON.parse(fs.readFileSync(markerFile, "utf8"));
+      assert.ok(marker.cwd.includes("agent-router-probe-"));
+      assert.ok(marker.settings && marker.settings.security);
+      const folders = marker.settings.security.trustedFolders;
+      assert.ok(Array.isArray(folders));
+      assert.ok(folders.includes(tm.normalizeTrustPath(marker.cwd, "native")));
+      assert.equal(fs.existsSync(marker.cwd), false, "probeDir should be removed after probe");
+      const after = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+      assert.deepEqual(after.security.trustedFolders, []);
+      assert.equal(JSON.stringify(after).includes("agent-router-probe-"), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
   "probeAdapterHeadless returns FAIL on unknown option errors",
   { timeout: 15000 },
   async () => {
@@ -1066,6 +1111,62 @@ process.exit(2);
       assert.equal(result.timedOut, false);
       assert.ok(result.stderrSnippet.includes("unknown option"));
       assert.match(result.reason, /参数|选项/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "T12 probeAdapterHeadless passes successful NDJSON output even when text contains quota",
+  { timeout: 15000 },
+  async () => {
+    const dir = makeTempDir("tui-probe-ndjson-pass-");
+    const script = writeMockScript(
+      dir,
+      "ndjson-pass.js",
+      `
+console.log(JSON.stringify({ type: "text", part: { text: "quota usage info OK" } }));
+console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
+process.exit(0);
+`
+    );
+    try {
+      const adapter = makeMockAdapter(script);
+      const result = await probeAdapterHeadless("mock-ndjson", adapter, "ndjson-model", {
+        timeoutMs: 5000,
+      });
+      assert.equal(result.status, "PASS");
+      assert.equal(result.exitCode, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "T12 probeAdapterHeadless returns WARN for NDJSON error event with Model not found and exit 0",
+  { timeout: 15000 },
+  async () => {
+    const dir = makeTempDir("tui-probe-ndjson-err-");
+    const script = writeMockScript(
+      dir,
+      "ndjson-err.js",
+      `
+console.log(JSON.stringify({ type: "error", error: { message: "ProviderModelNotFoundError: Model not found" } }));
+process.exit(0);
+`
+    );
+    try {
+      const adapter = makeMockAdapter(script, {
+        quotaErrorRegex:
+          "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")",
+      });
+      const result = await probeAdapterHeadless("mock-ndjson-err", adapter, "ndjson-model", {
+        timeoutMs: 5000,
+      });
+      assert.equal(result.status, "WARN");
+      assert.equal(result.exitCode, 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

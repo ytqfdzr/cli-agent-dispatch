@@ -2,6 +2,7 @@
   "version": "2.0.0",
   "cooldownMinutes": 15,
   "timeoutMinutes": 30,
+  "autoTrust": true,
   "disabledClis": [],
   "disabledModels": [],
   "defaultProfile": "quality",

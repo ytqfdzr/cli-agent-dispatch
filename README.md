@@ -66,7 +66,7 @@
 | :--- | :---: | :--- | :--- |
 | **CodeBuddy** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、逻辑模型映射、冷却正则与目录信任驱动 |
 | **Qoder** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、`--attachment` 附件支持、逻辑模型映射与目录信任驱动 |
-| **Huawei CodeArts（码道）** | `?` | TUI 一键预设 | 未包含在默认定位包；TUI 提供可选模板与目录信任驱动（含 `--auto` 与伪 `exit=0` 拦截），待实测适配 |
+| **Huawei CodeArts（码道）** | `✓` | 默认定位包内置 | 已真机实测（模型 ID/附件/伪成功拦截/目录信任）；预置无头命令模板、`--auto` 目录信任驱动与伪 `exit=0` 拦截 |
 | **OpenCode** | `?` | TUI 一键预设 | TUI 提供可选模板，待实测适配 |
 | **Claude Code** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
 | **Codex CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动（无损 TOML），待实测适配 |

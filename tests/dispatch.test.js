@@ -29,6 +29,7 @@ const {
   escapeCmdArg,
   getGitDirtySnapshot,
   isPseudoSuccessError,
+  runTrustCommand,
 } = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
 
 const frameworkCfg = JSON.parse(
@@ -58,6 +59,7 @@ test("framework config default is a clean pure-framework skeleton", () => {
   assert.equal(frameworkCfg.version, "2.0.0");
   assert.equal(frameworkCfg.cooldownMinutes, 15);
   assert.equal(frameworkCfg.timeoutMinutes, 30);
+  assert.equal(frameworkCfg.autoTrust, true);
   assert.equal(frameworkCfg.defaultProfile, "quality");
   assert.deepEqual(frameworkCfg.disabledClis, []);
   assert.deepEqual(frameworkCfg.disabledModels, []);
@@ -191,6 +193,57 @@ test("buildAdapterCommand renders positionalPrompt for positional CLI adapters",
   assert.equal(res.cmd, "custom-pos");
   assert.equal(res.args[res.args.length - 1], "RUN_SPEC");
   assert.ok(res.args.includes("--variant"));
+  assert.equal(res.args.includes("--"), false);
+});
+
+test("T12 buildAdapterCommand inserts -- before positional prompt when attachments are added", () => {
+  const candidate = {
+    cli: "codearts",
+    model: "huaweicloud-maas/glm-5.3-flash",
+    tier: "low",
+    reasoningEffort: "medium",
+  };
+  const adapter = defaultCfg.adapters.codearts;
+  const vars = { prompt: "RUN_SPEC", workDir: "/tmp", maxTurns: 15 };
+  const withAttach = buildAdapterCommand(
+    candidate,
+    adapter,
+    vars,
+    { attachments: ["./demo.txt"] },
+    defaultCfg.profiles.quality
+  );
+  assert.deepEqual(withAttach.args.slice(-2), ["--", vars.prompt]);
+  const dashIdx = withAttach.args.lastIndexOf("--");
+  const fIdx = withAttach.args.indexOf("-f");
+  assert.ok(fIdx >= 0 && fIdx < dashIdx);
+
+  const noAttach = buildAdapterCommand(
+    candidate,
+    adapter,
+    vars,
+    { attachments: [] },
+    defaultCfg.profiles.quality
+  );
+  assert.equal(noAttach.args.includes("--"), false);
+  assert.equal(noAttach.args[noAttach.args.length - 1], vars.prompt);
+});
+
+test("T12 preset codearts model IDs all use lowercase huaweicloud-maas/ prefix", () => {
+  const models = presetCfg.adapters.codearts.models;
+  for (const id of Object.values(models)) {
+    assert.equal(typeof id, "string");
+    assert.ok(id.startsWith("huaweicloud-maas/"), `bad model id: ${id}`);
+    assert.equal(id, id.toLowerCase(), `model id must be lowercase: ${id}`);
+  }
+});
+
+test("T12 isPseudoSuccessError detects ProviderModelNotFoundError on exit 0 with preset codearts regex", () => {
+  const res = {
+    status: 0,
+    stdout: 'ProviderModelNotFoundError: model DeepSeek-V4.1-Flash-1017 not found\n{"type":"error"}',
+    stderr: "",
+  };
+  assert.equal(isPseudoSuccessError(res, presetCfg.adapters.codearts, true), true);
 });
 
 test("buildAdapterCommand interpolates baseArgs and attachments for qoder", () => {
@@ -244,6 +297,72 @@ test("escapeCmdArg normalizes newlines and quotes/escapes unsafe characters", ()
   assert.equal(escapeCmdArg("a&b"), '"a&b"');
   assert.equal(escapeCmdArg('say "hi"'), '"say \\"hi\\""');
   assert.equal(escapeCmdArg("100%"), '"100%%"');
+});
+
+test("T11 parseArgs parses --trust and --no-auto-trust flags", () => {
+  assert.deepEqual(parseArgs(["--trust"]), { attachments: [], trust: true });
+  assert.deepEqual(parseArgs(["--no-auto-trust"]), { attachments: [], noAutoTrust: true });
+  const combos = parseArgs(["--trust", "--no-auto-trust", "--cli", "codebuddy"]);
+  assert.equal(combos.trust, true);
+  assert.equal(combos.noAutoTrust, true);
+  assert.equal(combos.cliFilter, "codebuddy");
+});
+
+test("T11 runTrustCommand writes trust per adapter, respects filters/disabledClis and blocks unsafe dirs", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-trust-cmd-"));
+  const homeDir = path.join(root, "home");
+  const workDir = path.join(root, "work");
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  try {
+    const cfg = {
+      adapters: {
+        codebuddy: { bin: "codebuddy" },
+        codearts: { bin: "codearts" },
+        qoder: { bin: "qoder" },
+        codex: { bin: "codex" },
+        disabledcli: { bin: "disabledcli" },
+      },
+      disabledClis: ["disabledcli"],
+    };
+
+    const allOut = captureLogs(() => {
+      assert.equal(runTrustCommand(cfg, workDir, { trust: true, homeDir }), 0);
+    });
+    assert.ok(allOut.includes(workDir));
+    assert.ok(allOut.includes("[OK]"));
+    assert.ok(allOut.includes("codebuddy"));
+    assert.ok(!allOut.includes("disabledcli"));
+    assert.ok(fs.existsSync(path.join(homeDir, ".codebuddy", "settings.json")));
+    assert.ok(fs.existsSync(path.join(homeDir, ".codeartsdoer", "cli-data", "settings.json")));
+    assert.ok(fs.existsSync(path.join(homeDir, ".qoder", "settings.json")));
+    assert.ok(fs.existsSync(path.join(homeDir, ".codex", "config.toml")));
+
+    // Filtered: only the requested CLI is written, also skipping already-trusted cleanly.
+    const otherWork = path.join(root, "other-work");
+    fs.mkdirSync(otherWork, { recursive: true });
+    const filteredOut = captureLogs(() => {
+      assert.equal(
+        runTrustCommand(cfg, otherWork, { trust: true, homeDir, cliFilter: "codex" }),
+        0
+      );
+    });
+    assert.ok(filteredOut.includes("codex"));
+    assert.ok(!filteredOut.includes("codebuddy"));
+    assert.equal(fs.existsSync(path.join(homeDir, ".gemini")), false);
+
+    // Unsafe dirs blocked and exit 1, no new writes.
+    for (const unsafeDir of ["/", homeDir]) {
+      const before = fs.readFileSync(path.join(homeDir, ".codex", "config.toml"), "utf8");
+      const out = captureLogs(() => {
+        assert.equal(runTrustCommand(cfg, unsafeDir, { trust: true, homeDir }), 1);
+      });
+      assert.ok(out.includes("BLOCKED"));
+      assert.equal(fs.readFileSync(path.join(homeDir, ".codex", "config.toml"), "utf8"), before);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("resolveSpawnSpec uses no shell on non-win32 platforms", () => {

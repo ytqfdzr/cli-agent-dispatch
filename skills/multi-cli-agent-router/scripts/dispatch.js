@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const SKILL_DIR = path.resolve(__dirname, "..");
+const trustManager = require("./trust-manager.js");
 
 const DEFAULT_QUOTA_RE =
   /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT)/i;
@@ -187,6 +188,8 @@ function parseArgs(argv) {
     "--dry-run": () => (args.dryRun = true),
     "--list-lanes": () => (args.listLanes = true),
     "--doctor": () => (args.doctor = true),
+    "--no-auto-trust": () => (args.noAutoTrust = true),
+    "--trust": () => (args.trust = true),
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -472,12 +475,15 @@ function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
   const args = (adapter.baseArgs || []).map(interpolate);
   if (effort && adapter.effortFlag) args.push(adapter.effortFlag, effort);
   if (context && adapter.contextFlag) args.push(adapter.contextFlag, context);
+  let attachmentsAdded = false;
   if (adapter.attachFlag && opts.attachments && opts.attachments.length > 0) {
     for (const f of opts.attachments) {
       args.push(adapter.attachFlag, path.resolve(f));
+      attachmentsAdded = true;
     }
   }
   if (adapter.positionalPrompt) {
+    if (attachmentsAdded) args.push("--");
     args.push(vars.prompt);
   }
   return { cmd: adapter.bin || candidate.cli, args, effort, context };
@@ -615,7 +621,17 @@ function checkBinExists(bin) {
   }
   const checker = process.platform === "win32" ? "where" : "which";
   const res = spawnSync(checker, [bin], { encoding: "utf8", shell: false });
-  return res.status === 0 ? res.stdout.trim().split(/\r?\n/)[0] : null;
+  if (res.status !== 0 || !res.stdout) return null;
+  const lines = res.stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  if (process.platform === "win32") {
+    return lines.find((line) => /\.(exe|cmd|bat|com)$/i.test(line)) || lines[0];
+  }
+  return lines[0];
 }
 
 function escapeCmdArg(arg) {
@@ -719,6 +735,42 @@ function runDoctor(cfg, loadedFrom) {
   }
 }
 
+function runTrustCommand(cfg, workDir, opts = {}) {
+  if (!opts || !opts.trust) return 0;
+  const safeCfg = isPlainObject(cfg) ? cfg : {};
+  const disabled = new Set(safeCfg.disabledClis || []);
+  const adapters = isPlainObject(safeCfg.adapters) ? safeCfg.adapters : {};
+  let targets;
+  if (opts.cliFilter) {
+    targets = [opts.cliFilter];
+  } else {
+    targets = Object.keys(adapters).filter((name) => !disabled.has(name));
+  }
+  const homeDir = opts.homeDir || os.homedir();
+  console.log("=== Agent Router Trust ===");
+  console.log(`目标目录: ${workDir}`);
+  if (targets.length === 0) {
+    console.log("  (无可用适配器)");
+  }
+  let anyBlocked = false;
+  let anyFail = false;
+  for (const cli of targets) {
+    const res = trustManager.ensureAutoTrustForCli(cli, safeCfg, workDir, { homeDir });
+    if (res.blocked) {
+      anyBlocked = true;
+      console.log(`  [BLOCKED] ${cli}: ${res.reason}`);
+      continue;
+    }
+    for (const r of res.results || []) {
+      if (r.status === "FAIL") anyFail = true;
+      console.log(`  [${r.status}] ${cli} (${r.id}): ${r.message}`);
+    }
+  }
+  if (anyBlocked) return 1;
+  if (anyFail) return 1;
+  return 0;
+}
+
 function main() {
   let opts;
   try {
@@ -740,11 +792,14 @@ function main() {
     printLanes(cfg, loadedFrom);
     process.exit(0);
   }
+  if (opts.trust) {
+    process.exit(runTrustCommand(cfg, workDir, opts));
+  }
 
   const lanes = cfg.lanes || {};
   if (!opts.lane || !lanes[opts.lane] || !opts.spec) {
     console.error(
-      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--preset <定位包路径>] [--dry-run] [--list-lanes] [--doctor]\n" +
+      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--preset <定位包路径>] [--trust] [--no-auto-trust] [--dry-run] [--list-lanes] [--doctor]\n" +
         `可用泳道: ${Object.keys(lanes).join(", ")}`
     );
     process.exit(1);
@@ -823,6 +878,26 @@ function main() {
       `\n[Dispatch #${i + 1}/${queue.length}] CLI=${candidate.cli} | Model=${candidate.model} | Tier=${candidate.tier || "mid"} | Effort=${effort} | Context=${context} | CWD=${workDir}`
     );
 
+    if (cfg.autoTrust !== false && !opts.noAutoTrust) {
+      const trustRes = trustManager.ensureAutoTrustForCli(candidate.cli, cfg, workDir);
+      if (trustRes.applied.length > 0) {
+        console.error(
+          `[AutoTrust] 已自动信任目录 (${trustRes.applied.join(", ")}) -> ${workDir}`
+        );
+      }
+      if (trustRes.blocked) {
+        console.error(`[AutoTrust] 跳过: ${trustRes.reason} (${workDir})`);
+      }
+      const failed = (trustRes.results || []).filter((r) => r.status === "FAIL");
+      if (failed.length > 0) {
+        console.error(
+          `[AutoTrust] 警告: 目录信任写入失败 (${failed
+            .map((r) => `${r.id}: ${r.message}`)
+            .join("; ")}) -> ${workDir}`
+        );
+      }
+    }
+
     const beforeDirty = getGitDirtySnapshot(workDir);
     const spawnSpec = resolveSpawnSpec(cmd, args);
     const timeoutMs = (laneCfg.timeoutMinutes || cfg.timeoutMinutes || 30) * 60 * 1000;
@@ -832,6 +907,7 @@ function main() {
       shell: spawnSpec.shell,
       maxBuffer: 50 * 1024 * 1024,
       timeout: timeoutMs,
+      stdio: ["ignore", "pipe", "pipe"],
     });
     const durationSec = Math.round((Date.now() - startMs) / 1000);
 
@@ -983,4 +1059,5 @@ module.exports = {
   escapeCmdArg,
   getGitDirtySnapshot,
   isPseudoSuccessError,
+  runTrustCommand,
 };
