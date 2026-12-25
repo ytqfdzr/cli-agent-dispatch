@@ -13,7 +13,7 @@
 - **分层配置深度合并**：纯框架基准（`config.default.json`）→ 导入定位包（`extends`，只读底座 `[preset]`）→ 个人增量 `~/.agent-router.json`（`[user]`）→ 单项目覆盖 `.specs/router.config.json`（`[project]`）。
 - **可插拔门禁 Hooks**：支持 `preDispatch`（防主分支误操作）与 `postVerify`（本地跑测试防外部模型谎报通过）。
 - **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、多格式 JSON/NDJSON 结果识别（CodeBuddy/Claude/Doubao `result`、CodeArts/OpenCode `step_finish`、Pi `agent_end`、Codex `turn.completed`、AGY `status` 信封）、`exit=0` 认证/额度/模型错误伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
-- **零依赖可视化配置台**：`npm run tui` 提供独立于 `skills/` 的终端配置界面（0 额外 Skill Token），涵盖 4 大视图（平台与映射、模型与泳道、策略与冷却、目录信任），支持定位包一键导入/脱敏导出、两阶段无头探活、多 CLI 目录信任批量管理与中/英双语切换。
+- **零依赖可视化配置台**：全局安装后在任意目录运行 `agent-router-tui` 即可打开独立于 `skills/` 的终端配置界面（0 额外 Skill Token），涵盖 4 大视图（平台与映射、模型与泳道、策略与冷却、目录信任），支持定位包一键导入/脱敏导出、两阶段无头探活、多 CLI 目录信任批量管理与中/英双语切换。
 
 ## 纯框架与模型定位解耦
 
@@ -28,35 +28,48 @@
 
 ## 快速开始
 
-### 1. 安装方式（按需二选一）
+### 1. 安装方式
 
-- **方式 A：仅安装纯后端 Skill（最轻量，0 额外文件）**
-  ```bash
-  npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
-  ```
-  或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.gemini/config/skills/`），通过手写 `~/.agent-router.json`（使用 `extends` 导入定位包或直接声明配置）定制。仅装单 Skill 时，使用 `--preset <path>` 或 `~/.agent-router.json` 的 `extends` 引入定位包。
-- **方式 B：安装 Skill + 独立零依赖 TUI 配置台（推荐，免克隆仓库、0 额外 Skill Token）**
-  - 先按方式 A 安装纯后端 Skill：
-    ```bash
-    npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
-    ```
-  - **免 `git clone` 全局安装命令行与 TUI（推荐）**：
-    ```bash
-    npm i -g github:ytqfdzr/cli-agent-dispatch
-    agent-router-tui
-    ```
-    安装后会提供全局命令 `agent-router-tui`（启动可视化配置台）与 `agent-router`（无头派单 CLI）。在任意项目目录均可直接运行 `agent-router-tui`（加 `--local` 编辑当前项目的 `.specs/router.config.json`）。
-  - **或免安装临时运行 TUI**：
+- **方式 A（推荐）：全局安装 Skill + TUI / CLI（任意目录可直接打开 TUI，0 额外 Skill Token）**
+  1. 安装纯后端 Skill：
+     ```bash
+     npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
+     ```
+  2. 全局安装命令行与可视化配置台（二选一）：
+     ```bash
+     # 免 git clone，直接从 GitHub 全局安装（推荐）
+     npm i -g github:ytqfdzr/cli-agent-dispatch
+
+     # 或已克隆本地仓库时，在仓库根目录全局安装
+     npm i -g .
+     ```
+  3. 安装完成后，即可在**任意目录**直接启动 TUI 或无头 CLI：
+     ```bash
+     agent-router-tui               # 在任意目录打开可视化配置台（编辑 ~/.agent-router.json）
+     agent-router-tui --local       # 编辑当前项目目录下的 .specs/router.config.json
+     agent-router --doctor          # 环境体检
+     agent-router --list-lanes      # 查看实时生效泳道与策略
+     ```
+  > 提示：`agent-router-tui` 可在**任意目录**启动；`npm run tui` **仅限在克隆后的仓库根目录**运行（在其他目录执行会因找不到 `package.json` 报 `ENOENT`）。
+
+- **其他可选方式**
+  - **免安装临时运行 TUI**（任意目录可用）：
     ```bash
     npx -p github:ytqfdzr/cli-agent-dispatch agent-router-tui
     ```
-  - **或在本地克隆仓库开发运行**：
+  - **仅安装纯后端 Skill**（最轻量，不安装 TUI）：
+    ```bash
+    npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
+    ```
+    或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.gemini/config/skills/`），通过手写 `~/.agent-router.json` 的 `extends` 或 `--preset <path>` 引入定位包。
+  - **本地克隆仓库开发运行**（仅限仓库根目录）：
     ```bash
     git clone https://github.com/ytqfdzr/cli-agent-dispatch.git
     cd cli-agent-dispatch
     npm run tui
     ```
-  `tools/` 下的 TUI 独立于 `skills/` 目录，不增加任何 Skill Token，两者共享同一份 `~/.agent-router.json`。在 TUI 的 Tab 3 按 `i` 即可一键导入包内置的 `default.preset.json`（在非仓库目录启动时默认勾选复制到 `~/.agent-router/presets/`，即使通过 `npx` 临时运行也可持久化生效）。
+
+  `tools/` 下的 TUI 独立于 `skills/` 目录，不增加任何 Skill Token，两者共享同一份 `~/.agent-router.json`。首次启动 `agent-router-tui` 后，在 Tab 3 按 `i` 即可一键导入包内置的 `default.preset.json`（在非仓库目录启动时默认勾选复制到 `~/.agent-router/presets/`，即使通过全局安装或 `npx` 运行也可持久化生效）。
 
 ### 2. 已适配的 CLI 平台
 
@@ -74,19 +87,19 @@
 | **Codex CLI** | `✓` | 默认定位包内置 | 已真机实测 `0.152.0`（`codex exec -c approval_policy=never` / `effortTemplate` / `--skip-git-repo-check` / JSONL 识别 / 无损 TOML 目录信任驱动） |
 | **Antigravity CLI (agy)** | `✓` | TUI 一键预设 | 已真机实测 `1.6.4`（`-p --output-format json` / 基础模型名防 `--effort` 冲突 / `status` 信封识别 / `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces` 信任驱动） |
 | **Gemini CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
-| **自定义 CLI** | `?` | TUI / 声明式配置 | 在 `npm run tui` 按 `a` 选自定义模板，经“存在性 + 隔离无头探活”两阶段校验后按需接入 |
+| **自定义 CLI** | `?` | TUI / 声明式配置 | 在 `agent-router-tui` 按 `a` 选自定义模板，经“存在性 + 隔离无头探活”两阶段校验后按需接入 |
 
-> 适配说明：以上标注 `✓` 的 9 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / Antigravity CLI 可在 `npm run tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
+> 适配说明：以上标注 `✓` 的 9 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / Antigravity CLI 可在 `agent-router-tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
 
 ### 3. 环境体检与查看泳道
 ```bash
-# 全局安装后可直接在任意目录运行：
+# 全局安装后，可在任意目录直接运行：
 agent-router --doctor
 agent-router --list-lanes
 agent-router-tui               # 编辑全局 ~/.agent-router.json
 agent-router-tui --local       # 编辑当前项目的 .specs/router.config.json
 
-# 若在克隆的仓库目录内运行，也可使用 npm 脚本：
+# 仅在克隆后的仓库根目录开发时，也可使用 npm 脚本：
 npm run doctor
 node ./skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --list-lanes
 npm run tui
@@ -118,21 +131,22 @@ npm run tui
 
 ### 4. 派单示例
 ```bash
-# 默认质量优先派单（如未在 ~/.agent-router.json 中配置 extends，可通过 --preset 指定定位包）
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dir ../wt-T1-auth
+# 全局安装并导入定位包后，在任意项目目录直接运行（未配置 extends 时可加 --preset <定位包路径>）：
+agent-router --lane main --spec .specs/T1-auth.md --dir ../wt-T1-auth
 
 # 优先消耗 Qoder 积分池
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile drain-qoder --spec .specs/T1-auth.md
+agent-router --lane main --profile drain-qoder --spec .specs/T1-auth.md
 
 # 全平台省分模式（仅选 free/low 档 + 付费模型思考降一档 + 窗口封顶 200k）
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --profile budget --spec .specs/T2-crud.md
+agent-router --lane main --profile budget --spec .specs/T2-crud.md
 
 # 熔断试探：临时排除指定 CLI 或模型（逗号分隔，可重复传入）
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --exclude-cli codebuddy --exclude-model deepseek-flash-1214
+agent-router --lane main --spec .specs/T1-auth.md --exclude-cli codebuddy --exclude-model deepseek-flash-1214
 
 # 干跑预览完整回退链与实际渲染命令
-node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md --dry-run
+agent-router --lane main --spec .specs/T1-auth.md --dry-run
 ```
+> 若未全局安装，可将上述 `agent-router` 替换为 `node <skill-dir>/scripts/dispatch.js`（并在需要时附加 `--preset <path>`）。
 
 ## 导入定位包与分层合并
 
@@ -164,15 +178,14 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
 
 2. **TUI 一键导入 / 脱敏导出**
 
-   在 `agent-router-tui`（或 `npm run tui`）的 **Tab 3（Profiles & Cooldown）**：
+   在任意目录运行 `agent-router-tui`（本地仓库开发时也可用 `npm run tui`），进入 **Tab 3（Profiles & Cooldown）**：
    - 按 `i` 打开“导入模型定位包”表单：若当前工作目录存在 `presets/default.preset.json` 则默认预填该文件，否则自动预填包内置的 `default.preset.json` 并默认勾选复制到 `~/.agent-router/presets/`（避免依赖临时 `npx` 缓存路径）；可选 `replace`（替换）或 `append`（数组去重叠加）。
    - 按 `x` 打开“导出脱敏定位包”表单：默认输出 `./my-router.preset.json`，可填写名称与描述。导出时会自动剔除 `disabledClis`、`disabledModels`、`hooks`，并把含路径分隔符的 `adapter.bin`（如 `C:\Users\...\qoder.cmd`）还原为纯命令名（如 `qoder`）。
 
 3. **命令行临时指定 `--preset`**
 
    ```bash
-   node ./skills/multi-cli-agent-router/scripts/dispatch.js \
-     --preset ./presets/default.preset.json --list-lanes
+   agent-router --preset ./presets/default.preset.json --list-lanes
    ```
 
    `--preset` 可重复传入多个文件，按传入顺序叠加，且不会改写本地配置文件。
@@ -217,9 +230,7 @@ node skills/multi-cli-agent-router/scripts/dispatch.js --preset ./presets/defaul
 3. **命令行 `--cli-priority <a,b,c>`**：临时覆盖本次派单的平台优先顺序，不修改配置文件：
 
    ```bash
-   node skills/multi-cli-agent-router/scripts/dispatch.js \
-     --preset ./presets/default.preset.json --lane main --spec .specs/T1-auth.md \
-     --cli-priority qoder,codebuddy --dry-run
+   agent-router --lane main --spec .specs/T1-auth.md --cli-priority qoder,codebuddy --dry-run
    ```
 
 优先级关系（由高到低）：命令行 `--cli-priority` > 非空 `profile.poolPriority`（如 `drain-qoder` 等配额池策略）> 全局配置 `cliPriority` > 各泳道预设 `cliPriority` > 顶层 `defaultCliPriority`。跨平台排序仅调整平台顺序，同一平台内仍保留原有模型顺位（与 `budget` 档位过滤正交生效）。
