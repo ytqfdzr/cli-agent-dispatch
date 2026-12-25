@@ -20,12 +20,13 @@ const {
   alignWidth,
 } = require("./text-width.js");
 
-const { createPainter } = require("./theme.js");
+const { createPainter, THEME_OPTIONS } = require("./theme.js");
 
 const {
   box,
   tabBar,
   table,
+  tableNaturalWidth,
   keyHints,
   overlay,
   progress,
@@ -74,6 +75,7 @@ function getHelpEntries(p, t) {
       items: [
         ["1/2/3/4", t("help.switchTab")],
         ["L", t("hint.lang")],
+        ["T", t("hint.theme")],
         ["q", t("help.quit")],
         ["Ctrl+C", t("help.quit")],
       ],
@@ -164,6 +166,50 @@ function paintSource(p, tag) {
   if (tag === "[preset]") return p.paint("badgePreset", tag);
   if (tag === "[fw]") return p.paint("badgeFw", tag);
   return p.paint("muted", tag);
+}
+
+const TIER_TOKENS = {
+  free: "tierFree",
+  low: "tierLow",
+  mid: "tierMid",
+  high: "tierHigh",
+};
+
+// Semantic tier colouring (free/low/mid/high); unknown values stay muted/plain.
+function paintTier(p, tier) {
+  const value = tier == null ? "" : String(tier);
+  const token = TIER_TOKENS[value];
+  if (!token) return value === "" ? value : p.paint("muted", value);
+  if (p && typeof p.hasToken === "function" && !p.hasToken(token)) return value;
+  return p.paint(token, value);
+}
+
+// Paint selected substrings inside a plain line while keeping the plain text intact.
+function paintSegments(p, text, pairs) {
+  let segs = [{ text: String(text == null ? "" : text), token: "muted" }];
+  for (const pair of pairs) {
+    const value = pair && pair.value ? String(pair.value) : "";
+    if (!value) continue;
+    const token = pair.token || "muted";
+    const next = [];
+    for (const seg of segs) {
+      if (seg.token !== "muted") {
+        next.push(seg);
+        continue;
+      }
+      const idx = seg.text.indexOf(value);
+      if (idx < 0) {
+        next.push(seg);
+        continue;
+      }
+      if (idx > 0) next.push({ text: seg.text.slice(0, idx), token: "muted" });
+      next.push({ text: value, token });
+      const rest = seg.text.slice(idx + value.length);
+      if (rest) next.push({ text: rest, token: "muted" });
+    }
+    segs = next;
+  }
+  return segs.map((s) => (s.text ? p.paint(s.token, s.text) : "")).join("");
 }
 
 function explicitDescription(state, section, name) {
@@ -444,6 +490,8 @@ function tableLines(p, opts) {
     sel: opts.sel,
     header: opts.header,
     scrollbar: opts.scrollbar,
+    focused: opts.focused,
+    autoWidth: opts.autoWidth === false ? false : true,
   });
   const out = [];
   for (let i = 0; i < height; i++) {
@@ -452,8 +500,10 @@ function tableLines(p, opts) {
   return out;
 }
 
-function statusCell(g, on) {
-  return `${on ? g.on : g.off} ${on ? "ON" : "OFF"}`;
+function statusCell(p, on) {
+  const g = p.g;
+  const text = `${on ? g.on : g.off} ${on ? "ON" : "OFF"}`;
+  return p.paint(on ? "ok" : "err", text);
 }
 
 // ---------------------------------------------------------------------------
@@ -473,7 +523,16 @@ function renderHeader(p, state, cfg, cols, rows, t) {
   const left = p.paint("title", ` ${diamond} Agent Router`);
   const mode = state.local ? t("header.local") : t("header.global");
   const langBadge = t.isEn ? t("header.langEn") : t("header.langZh");
-  const info = `${mode} · profile=${cfg.defaultProfile || "quality"} · ${langBadge}`;
+  const profileName = cfg.defaultProfile || "quality";
+  const info = `${mode} · profile=${profileName} · ${langBadge}`;
+  const sep = p.paint("dim", " · ");
+  const infoStyled =
+    p.paint(state.local ? "badgeProject" : "badgePreset", mode) +
+    sep +
+    p.paint("muted", "profile=") +
+    p.paint("info", profileName) +
+    sep +
+    p.paint("muted", langBadge);
   const alerts = headerAlerts(state);
   const alertText = alerts.join(" ");
   const alertStyled = alerts.map((a) => p.paint("err", a)).join(" ");
@@ -484,7 +543,9 @@ function renderHeader(p, state, cfg, cols, rows, t) {
   let infoStr = "";
   if (availInfo > 0) {
     infoStr =
-      displayWidth(info) > availInfo ? align(p, info, availInfo, "left") : info;
+      displayWidth(info) > availInfo
+        ? align(p, info, availInfo, "left")
+        : infoStyled;
   }
   const right =
     infoStr + (aw ? (infoStr ? " " : "") + alertStyled : "");
@@ -579,6 +640,14 @@ function footerHints(p, state, t) {
         ["Esc", t("hint.cancel"), 100],
       ];
     }
+    if (modal.type === "theme") {
+      return [
+        ["↑/↓", t("hint.select"), 100],
+        ["1/2/3", t("hint.quick"), 100],
+        ["Enter", t("hint.apply"), 100],
+        ["Esc", t("hint.cancel"), 100],
+      ];
+    }
     return [["Esc", t("hint.close"), 5]];
   }
 
@@ -591,6 +660,7 @@ function footerHints(p, state, t) {
       ["Esc", t("hint.back"), 3],
       ["↑/↓", t("hint.select"), 3],
       ["L", t("hint.lang"), 7],
+      ["T", t("hint.theme"), 7],
       ["q", t("hint.quit"), 100],
     ];
   }
@@ -610,6 +680,7 @@ function footerHints(p, state, t) {
       ["d", t("hint.delete"), 4],
       ["m", t("hint.mapping"), 4],
       ["L", t("hint.lang"), 7],
+      ["T", t("hint.theme"), 7],
       ["?", t("hint.help"), 100],
       ["q", t("hint.quit"), 100],
     ];
@@ -627,6 +698,7 @@ function footerHints(p, state, t) {
       ["d", t("hint.remove"), 3],
       ["R", t("hint.restore"), 3],
       ["L", t("hint.lang"), 7],
+      ["T", t("hint.theme"), 7],
       ["?", t("hint.help"), 100],
       ["q", t("hint.quit"), 100],
     ];
@@ -642,6 +714,7 @@ function footerHints(p, state, t) {
       ["Enter", t("hint.applyTrust"), 4],
       ["x", t("hint.untrust"), 4],
       ["L", t("hint.lang"), 7],
+      ["T", t("hint.theme"), 7],
       ["?", t("hint.help"), 100],
       ["q", t("hint.quit"), 100],
     ];
@@ -756,7 +829,7 @@ function renderMapping(p, state, cfg, cols, contentRows, names, sel, adapters, d
     return {
       tone: disabled ? "dim" : undefined,
       cells: {
-        status: statusCell(g, !disabled),
+        status: statusCell(p, !disabled),
         logical,
         resolved: resolvedId,
         override,
@@ -813,12 +886,12 @@ function renderPlatforms(p, state, cfg, cols, contentRows, t) {
   const columns = [
     { key: "priority", title: t("platforms.col.priority"), min: 3 },
     { key: "status", title: t("platforms.col.status"), min: 6 },
-    { key: "cli", title: t("platforms.col.cli"), min: 6, flex: 2 },
-    { key: "bin", title: t("platforms.col.bin"), min: 6, flex: 2 },
-    { key: "attach", title: t("platforms.col.attach"), min: 6 },
+    { key: "cli", title: t("platforms.col.cli"), min: 6, flex: 2, max: 28 },
+    { key: "bin", title: t("platforms.col.bin"), min: 6, flex: 2, max: 40 },
+    { key: "attach", title: t("platforms.col.attach"), min: 6, max: 16 },
     { key: "models", title: t("platforms.col.models"), min: 6, align: "right" },
     { key: "source", title: t("platforms.col.source"), min: 9 },
-    { key: "path", title: t("platforms.col.path"), min: 6, flex: 3 },
+    { key: "path", title: t("platforms.col.path"), min: 6, flex: 3, max: 60 },
   ];
 
   const rows = names.map((cli, idx) => {
@@ -832,8 +905,8 @@ function renderPlatforms(p, state, cfg, cols, contentRows, t) {
     return {
       tone: disabled ? "dim" : undefined,
       cells: {
-        priority: `#${idx + 1}`,
-        status: statusCell(g, !disabled),
+        priority: p.paint("accent", `#${idx + 1}`),
+        status: statusCell(p, !disabled),
         cli,
         bin: adapter.bin || cli,
         attach: adapter.attachFlag ? adapter.attachFlag : "none",
@@ -951,12 +1024,12 @@ function renderCatalog(p, state, cfg, cols, contentRows, t) {
   const inner = Math.max(1, cols - 4);
 
   const columns = [
-    { key: "name", title: t("models.catalog.col.name"), min: 10, flex: 1 },
+    { key: "name", title: t("models.catalog.col.name"), min: 10 },
     { key: "tier", title: t("models.catalog.col.tier"), min: 5 },
     { key: "effort", title: t("models.catalog.col.effort"), min: 6 },
     { key: "ctx", title: t("models.catalog.col.ctx"), min: 5 },
     { key: "source", title: t("models.catalog.col.source"), min: 9 },
-    { key: "description", title: t("models.catalog.col.description"), min: 8, flex: 2 },
+    { key: "description", title: t("models.catalog.col.description"), min: 8, flex: 2, max: 80 },
   ];
 
   const rows = catalogNames.map((name) => {
@@ -964,7 +1037,7 @@ function renderCatalog(p, state, cfg, cols, contentRows, t) {
     return {
       cells: {
         name,
-        tier: m.tier || "-",
+        tier: paintTier(p, m.tier || "-"),
         effort: m.reasoningEffort || "-",
         ctx: m.contextWindow || "-",
         source: paintSource(p, sourceTag(state, "models", name)),
@@ -1018,8 +1091,8 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
     : t("models.laneEmptyNoPreset");
 
   const laneColumns = [
-    { key: "name", title: t("models.lane.col.name"), min: 8, flex: 1 },
-    { key: "desc", title: t("models.lane.col.desc"), min: 8, flex: 2 },
+    { key: "name", title: t("models.lane.col.name"), min: 8 },
+    { key: "desc", title: t("models.lane.col.desc"), min: 8, flex: 2, max: 24 },
     { key: "count", title: t("models.lane.col.count"), min: 3, align: "right" },
     { key: "source", title: t("models.lane.col.source"), min: 9 },
   ];
@@ -1044,13 +1117,14 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
       columns: laneColumns,
       rows: laneTableRows,
       sel: selLane,
+      focused: focus === "left",
     });
   };
 
   const candColumns = [
     { key: "rank", title: "#", min: 3 },
     { key: "status", title: t("models.cand.col.status"), min: 6 },
-    { key: "text", title: t("models.cand.col.text"), min: 12, flex: 1 },
+    { key: "text", title: t("models.cand.col.text"), min: 12, flex: 1, max: 80 },
     { key: "tier", title: "tier", min: 5 },
     { key: "effort", title: "effort", min: 6 },
     { key: "ctx", title: "ctx", min: 5 },
@@ -1059,10 +1133,10 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
   const candTableRows = candRows.map((row, i) => ({
     tone: row.disabled ? "dim" : undefined,
     cells: {
-      rank: g.rank(i + 1),
-      status: statusCell(g, !row.disabled),
+      rank: p.paint("accent", g.rank(i + 1)),
+      status: statusCell(p, !row.disabled),
       text: row.hasOverrides ? `${row.label} *` : row.label,
-      tier: row.tier,
+      tier: paintTier(p, row.tier),
       effort: row.effort,
       ctx: row.context,
       source: paintSource(p, sourceTag(state, "models", row.logical)),
@@ -1081,6 +1155,7 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
         columns: candColumns,
         rows: candTableRows,
         sel: selCand,
+        focused: focus === "right",
       });
       lines.push(p.paint("muted", t("models.candOverrideNote")));
       return lines;
@@ -1091,6 +1166,7 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
       columns: candColumns,
       rows: candTableRows,
       sel: selCand,
+      focused: focus === "right",
     });
   };
 
@@ -1099,8 +1175,19 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
 
   const mainLines = [];
   if (mainRows > 0) {
-    if (cols >= 100) {
-      const leftWidth = Math.min(48, Math.max(26, Math.floor(cols * 0.38)));
+    // Side-by-side only when both tables fit at (near) natural width; otherwise
+    // stack them full-width so candidate labels are not truncated.
+    const laneNeeded =
+      tableNaturalWidth(laneColumns, laneTableRows) +
+      4 + 1 + Math.max(0, laneColumns.length - 1) + 1;
+    const candCapped = candColumns.map((c) =>
+      c.key === "text" ? { ...c, max: 48 } : c
+    );
+    const candNeeded =
+      tableNaturalWidth(candCapped, candTableRows) +
+      4 + 1 + Math.max(0, candColumns.length - 1) + 1;
+    if (cols >= 100 && laneNeeded + candNeeded <= cols) {
+      const leftWidth = Math.max(30, Math.min(Math.floor(cols * 0.5), laneNeeded));
       const rightWidth = Math.max(1, cols - leftWidth);
       const left = boxLines(p, {
         width: leftWidth,
@@ -1125,7 +1212,10 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
       let laneH;
       let candH;
       if (mainRows >= 6) {
-        laneH = Math.max(3, Math.min(Math.min(7, Math.max(3, laneNames.length + 2)), mainRows - 3));
+        const laneNeed = Math.max(1, laneNames.length) + 3;
+        const candNeed = Math.max(1, candRows.length) + 4;
+        const candMin = Math.min(candNeed, Math.max(4, Math.floor(mainRows / 2)));
+        laneH = Math.max(3, Math.min(laneNeed, mainRows - candMin));
         candH = mainRows - laneH;
       } else {
         laneH = mainRows;
@@ -1168,13 +1258,14 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
     active: preview.activeChain.length,
     filtered: preview.filteredItems.length,
   });
+  const summaryStyled = paintSegments(p, summaryText, [
+    { value: laneName, token: "accent" },
+    { value: cfg.defaultProfile || "quality", token: "info" },
+  ]);
   out.push(
-    p.paint(
-      "muted",
-      selectedLaneDesc && selectedLaneDesc !== "-"
-        ? `${summaryText} · ${selectedLaneDesc}`
-        : summaryText
-    )
+    selectedLaneDesc && selectedLaneDesc !== "-"
+      ? `${summaryStyled}${p.paint("muted", ` · ${selectedLaneDesc}`)}`
+      : summaryStyled
   );
 
   const avail = Math.max(0, previewRows - 2);
@@ -1197,9 +1288,11 @@ function renderModels(p, state, cfg, cols, contentRows, t) {
         const chain = grp.items
           .map(
             (it, i) =>
-              `${g.rank(i + 1)} ${it.cli}:${it.resolvedModel || it.model || ""}`
+              `${p.paint("accent", g.rank(i + 1))} ${it.cli}:${
+                it.resolvedModel || it.model || ""
+              }`
           )
-          .join(` ${g.arrow} `);
+          .join(` ${p.paint("muted", g.arrow)} `);
         let line = `${grp.logical} (+${grp.items.length - 1}): ${chain}`;
         if (grp.items.some((it) => it.inCooldown)) {
           line += ` ${cooldownTag}`;
@@ -1284,10 +1377,10 @@ function renderProfiles(p, state, cfg, cols, contentRows, t) {
 
     const profColumns = [
       { key: "star", title: g.star, min: 2 },
-      { key: "name", title: t("profiles.col.name"), min: 10, flex: 1 },
-      { key: "desc", title: t("profiles.col.desc"), min: 10, flex: 2 },
+      { key: "name", title: t("profiles.col.name"), min: 10 },
+      { key: "desc", title: t("profiles.col.desc"), min: 10, flex: 2, max: 60 },
       { key: "source", title: t("profiles.col.source"), min: 9 },
-      { key: "pool", title: t("profiles.col.pool"), min: 8, flex: 1 },
+      { key: "pool", title: t("profiles.col.pool"), min: 8, flex: 1, max: 28 },
       { key: "tiers", title: t("profiles.col.tiers"), min: 7 },
       { key: "down", title: t("profiles.col.down"), min: 4 },
       { key: "cap", title: t("profiles.col.cap"), min: 5 },
@@ -1296,7 +1389,7 @@ function renderProfiles(p, state, cfg, cols, contentRows, t) {
       const pr = profiles[name] || {};
       return {
         cells: {
-          star: name === defaultProfile ? g.star : "",
+          star: name === defaultProfile ? p.paint("warn", g.star) : "",
           name,
           desc: shortProfileDesc(state, name, pr, t),
           source: paintSource(p, sourceTag(state, "profiles", name)),
@@ -1316,6 +1409,7 @@ function renderProfiles(p, state, cfg, cols, contentRows, t) {
             columns: profColumns,
             rows: profRows,
             sel: selProfile,
+            focused: focus === "profiles",
           });
     const profBox = boxLines(p, {
       width: cols,
@@ -1356,6 +1450,7 @@ function renderProfiles(p, state, cfg, cols, contentRows, t) {
               columns: cdColumns,
               rows: cdRows,
               sel: selCooldown,
+              focused: focus === "cooldowns",
             });
       const cdBox = boxLines(p, {
         width: cols,
@@ -1430,9 +1525,9 @@ function renderTrust(p, state, cfg, cols, contentRows, t) {
     const inner = Math.max(1, cols - 4);
     const columns = [
       { key: "check", title: " ", min: 3 },
-      { key: "cli", title: t("trust.col.cli"), min: 8, flex: 1 },
+      { key: "cli", title: t("trust.col.cli"), min: 8 },
       { key: "state", title: t("trust.col.state"), min: 14 },
-      { key: "file", title: t("trust.col.file"), min: 12, flex: 2 },
+      { key: "file", title: t("trust.col.file"), min: 12, flex: 2, max: 80 },
     ];
     const selTrust = clampIndex(state.selTrust, entries.length);
     const rows = entries.map((entry) => {
@@ -1455,7 +1550,7 @@ function renderTrust(p, state, cfg, cols, contentRows, t) {
         stateTok = "info";
       } else {
         stateText = t("trust.tag.untrusted");
-        stateTok = "muted";
+        stateTok = "warn";
       }
       let fileNote;
       if (!e.supported) {
@@ -1799,6 +1894,63 @@ function renderLanguageModal(p, t, modal, state, cols, contentRows) {
   });
 }
 
+function renderThemeModal(p, t, modal, state, cols, contentRows) {
+  const g = p.g;
+  const w = modalWidth(cols);
+  const inner = Math.max(1, w - 4);
+  const options =
+    Array.isArray(modal && modal.options) && modal.options.length > 0
+      ? modal.options
+      : THEME_OPTIONS;
+  const focusIndex = clampIndex(modal && modal.focusIndex, options.length);
+  const savedTheme = String(
+    (modal && (modal.savedTheme || modal.currentTheme)) ||
+      (state && state.ui && state.ui.theme) ||
+      "mono"
+  );
+
+  const lines = [];
+  options.forEach((opt, i) => {
+    const o = opt || {};
+    const id = String(o.id || "");
+    const focused = i === focusIndex;
+    const cursor = focused ? g.cursor : " ";
+    const isCurrent = id === savedTheme;
+    const radio = isCurrent ? g.on : g.off;
+    const label = o.labelKey ? t(o.labelKey) : o.label || id;
+    const desc = o.descKey ? t(o.descKey) : o.desc || "";
+    const badge = isCurrent ? ` ${t("themeModal.activeBadge")}` : "";
+    let line = `${cursor} ${i + 1}. ${radio} ${label}  ${desc}${badge}`;
+    if (focused) line = p.paint("selected", line);
+    lines.push(line);
+  });
+  lines.push(hr(p, inner));
+  const noColor =
+    modal && modal.noColor !== undefined
+      ? Boolean(modal.noColor)
+      : Boolean(process.env && process.env.NO_COLOR);
+  lines.push(p.paint("muted", t("themeModal.note")));
+  if (noColor) lines.push(p.paint("warn", t("themeModal.noColorNote")));
+  const hints = [
+    ["↑/↓", t("hint.select"), 100],
+    ["1/2/3", t("hint.quick"), 100],
+    ["Enter", t("hint.apply"), 100],
+    ["Esc", t("hint.cancel"), 100],
+  ];
+  lines.push(keyHints(p, hints, inner));
+
+  const maxBody = Math.max(1, contentRows - 2);
+  const visible = lines.slice(0, maxBody);
+  return boxLines(p, {
+    width: w,
+    height: Math.min(contentRows, visible.length + 2),
+    title: t("themeModal.title"),
+    footer: "",
+    lines: visible,
+    focused: true,
+  });
+}
+
 function computeSelectVisibleRows(totalItems, contentRows, defaultRows, useHeader) {
   const safeDefault =
     Number.isInteger(defaultRows) && defaultRows > 0 ? defaultRows : 7;
@@ -1898,6 +2050,9 @@ function renderModal(p, modal, cols, contentRows, tick, t, state) {
   if (modal.type === "language") {
     return renderLanguageModal(p, t, modal, state, cols, contentRows);
   }
+  if (modal.type === "theme") {
+    return renderThemeModal(p, t, modal, state, cols, contentRows);
+  }
   return renderGenericModal(p, modal, cols, contentRows, t);
 }
 
@@ -1920,7 +2075,8 @@ function renderScreen(state, cols = 80, rows = 24, opts = {}) {
   const safeRows = Math.max(1, Math.floor(Number(rows) || 24));
   const p = createPainter(
     typeof o.theme === "string" && o.theme !== "" ? o.theme : "mono",
-    typeof o.glyphs === "string" && o.glyphs !== "" ? o.glyphs : "ascii"
+    typeof o.glyphs === "string" && o.glyphs !== "" ? o.glyphs : "ascii",
+    { colorDepth: o.colorDepth }
   );
   const tick = Number.isFinite(Number(o.tick)) ? Number(o.tick) : 0;
   const safeState = state || {};

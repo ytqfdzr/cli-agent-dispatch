@@ -287,6 +287,21 @@ const MESSAGES = {
     "langModal.activeBadge": "[当前]",
     "langModal.note": "按 Enter 立即生效并保存至配置，Esc 取消",
 
+    // theme modal
+    "hint.theme": "主题",
+    "themeModal.title": "主题配色 / Theme",
+    "themeModal.activeBadge": "[当前]",
+    "themeModal.note": "↑/↓ 实时预览，Enter 应用并保存，Esc 取消",
+    "themeModal.noColorNote": "检测到 NO_COLOR 环境变量，启动时将强制使用无色主题",
+    "themeModal.opt.dark.label": "Nord 深色",
+    "themeModal.opt.dark.desc": "北欧灰蓝暗色（默认）",
+    "themeModal.opt.light.label": "Nord 浅色",
+    "themeModal.opt.light.desc": "北欧灰蓝亮色（浅底终端）",
+    "themeModal.opt.mono.label": "无色极简",
+    "themeModal.opt.mono.desc": "无 ANSI 颜色，仅粗体/反显",
+    "status.themeSwitched": "主题已切换为 {theme}",
+    "status.themeSessionOnly": "配置文件损坏，仅本次会话生效",
+
     // T8b form / errors / status / confirm
     "form.title.addPlatform": "新增 CLI 平台",
     "form.title.editPlatform": "编辑平台: {name}",
@@ -683,6 +698,21 @@ const MESSAGES = {
     "langModal.title": "语言切换 / Language",
     "langModal.activeBadge": "[Active]",
     "langModal.note": "Press Enter to apply & save to config, Esc to cancel",
+
+    // theme modal
+    "hint.theme": "Theme",
+    "themeModal.title": "Color Theme",
+    "themeModal.activeBadge": "[Active]",
+    "themeModal.note": "Up/Down live preview, Enter to apply & save, Esc to cancel",
+    "themeModal.noColorNote": "NO_COLOR is set; startup will force monochrome",
+    "themeModal.opt.dark.label": "Nord Dark",
+    "themeModal.opt.dark.desc": "Cool arctic blue-gray dark",
+    "themeModal.opt.light.label": "Nord Light",
+    "themeModal.opt.light.desc": "High-contrast arctic light",
+    "themeModal.opt.mono.label": "Monochrome",
+    "themeModal.opt.mono.desc": "No ANSI colors, bold/reverse only",
+    "status.themeSwitched": "Theme switched to {theme}",
+    "status.themeSessionOnly": "Config file is corrupt; applies to this session only",
 
     // T8b form / errors / status / confirm
     "form.title.addPlatform": "Add CLI Platform",

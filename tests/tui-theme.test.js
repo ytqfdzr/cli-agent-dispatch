@@ -185,9 +185,14 @@ test("GLYPHS and THEMES are complete and mono contains no color codes", () => {
   }
   assert.deepEqual(THEMES.mono.ok, ["", ""]);
   assert.deepEqual(THEMES.mono.badgeProject, ["", ""]);
-  assert.equal(THEMES.dark.accent[0], "\x1b[36m");
-  assert.equal(THEMES.light.accent[0], "\x1b[34m");
-  assert.equal(THEMES.light.title[0], "\x1b[1;34m");
+  // T17: Nord palette replaced the legacy 16-color codes; assert a valid color
+  // SGR is present (leading attributes such as bold may precede it) and that the
+  // light title keeps its bold attribute.
+  const ANY_COLOR_RE = /\x1b\[[0-9;]*(3\d|4\d|9\d|10\d)[;m]/;
+  assert.ok(COLOR_RE.test(THEMES.dark.accent[0]));
+  assert.ok(COLOR_RE.test(THEMES.light.accent[0]));
+  assert.ok(ANY_COLOR_RE.test(THEMES.light.title[0]));
+  assert.ok(THEMES.light.title[0].includes("1;"));
 });
 
 test("detectCapabilities respects NO_COLOR, getColorDepth failures and unicode signals", () => {
@@ -341,9 +346,12 @@ test("createPainter reopens outer style after nested resets and keeps mono color
   assert.equal(p.glyphsName, "unicode");
   assert.equal(p.g, GLYPHS.unicode);
   const inner = p.paint("ok", "x");
-  assert.equal(inner, "\x1b[32mx\x1b[0m");
+  assert.equal(inner, `${THEMES.dark.ok[0]}x\x1b[0m`);
   const outer = p.paint("title", "A" + inner + "B");
-  assert.equal(outer, "\x1b[1;36mA\x1b[32mx\x1b[0m\x1b[1;36mB\x1b[0m");
+  assert.equal(
+    outer,
+    `${THEMES.dark.title[0]}A${THEMES.dark.ok[0]}x\x1b[0m${THEMES.dark.title[0]}B\x1b[0m`
+  );
   assert.equal(stripAnsi(outer), "AxB");
   assert.equal(p.paint("unknown-token", "keep"), "keep");
 
@@ -464,9 +472,9 @@ test("table renders header, scrolling, selection, tone and scrollbar with exact 
     const header = stripAnsi(lines[0]);
     assert.ok(header.includes("Name"));
     assert.ok(header.includes("状态"));
-    assert.ok(lines[0].includes("\x1b[4m"));
-    const mutedOpen = THEMES[themeName].muted[0];
-    if (mutedOpen) assert.ok(lines[0].includes(mutedOpen));
+    const headerOpen = THEMES[themeName].tableHeader[0];
+    assert.ok(lines[0].includes(headerOpen));
+    assert.match(headerOpen, /\x1b\[(?:[0-9;]*;)?4(?:;|m)/);
     const errOpen = THEMES[themeName].err[0];
     if (errOpen) assert.ok(lines[2].includes(errOpen));
 
@@ -559,7 +567,7 @@ test("keyHints drops low-priority and later items until it fits", () => {
 
 test("badge preserves text verbatim and applies the tone token", () => {
   const p = createPainter("dark", "unicode");
-  assert.equal(badge(p, "Proj", "badgeProject"), "\x1b[35mProj\x1b[0m");
+  assert.equal(badge(p, "Proj", "badgeProject"), `${THEMES.dark.badgeProject[0]}Proj\x1b[0m`);
   assert.equal(stripAnsi(badge(p, "MiXeD", "badgeUser")), "MiXeD");
   const mono = createPainter("mono", "unicode");
   assert.equal(badge(mono, "Raw Text", "badgeFw"), "Raw Text");

@@ -9,7 +9,11 @@ const readline = require("node:readline");
 const store = require("./lib/config-store.js");
 const probeLib = require("./lib/cli-probe.js");
 const screenLib = require("./lib/screen.js");
-const { resolveUiOptions } = require("./lib/theme.js");
+const {
+  resolveUiOptions,
+  detectCapabilities,
+  THEME_OPTIONS,
+} = require("./lib/theme.js");
 const { createFrameRenderer } = require("./lib/frame-diff.js");
 const trustManager = require("./lib/trust-manager.js");
 const {
@@ -33,13 +37,14 @@ const HELP_TEXT = `Usage: agent-router-tui [--local] [--dir <path>] [--preset <p
   --local        编辑当前工作目录下的 .specs/router.config.json
   --dir <path>   指定工作目录
   --preset <path> 指定定位包/预设文件（可重复传入）
-  --theme <mono|dark|light> 指定配色主题（默认 mono，无色）
+  --theme <mono|dark|light> 指定配色主题（默认自动：支持 256 色时 dark，否则 mono；NO_COLOR 强制 mono）
   --theme=<x>    等同于 --theme <x>
   --ascii        使用 ASCII 字形（框线用 +-|）
   --unicode      使用 Unicode 字形（框线用制表符）
   --lang <zh|en> 指定界面语言（默认 zh，英文 en）
   --lang=<x>     等同于 --lang <x>
   --help, -h     显示本帮助并退出
+  T              运行时打开主题切换弹窗（Nord 深色 / Nord 浅色 / 无色极简），Enter 应用并保存至配置 tui.theme
 
 环境变量:
   ROUTER_TUI_THEME   默认主题（mono|dark|light）
@@ -157,6 +162,28 @@ function clampSelection(value, length) {
   return Math.floor(value);
 }
 
+// `colorDepth` is stored non-enumerably so `Object.keys(state.ui)` keeps the
+// historical ["glyphs", "lang", "theme"] contract while renderScreen can still
+// read the detected depth.
+function setUiColorDepth(state, depth) {
+  if (!state || !state.ui || typeof state.ui !== "object") return;
+  const value = Number.isFinite(Number(depth)) ? Number(depth) : 1;
+  try {
+    Object.defineProperty(state.ui, "colorDepth", {
+      value,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  } catch {}
+}
+
+function setUiTheme(state, nextTheme) {
+  const depth = state && state.ui ? state.ui.colorDepth : undefined;
+  state.ui = { ...(state.ui || {}), theme: nextTheme };
+  if (depth !== undefined) setUiColorDepth(state, depth);
+}
+
 function createInitialState(options = {}) {
   const baseWorkDir = options.workDir || process.cwd();
   const workDir = options.dir
@@ -216,19 +243,27 @@ function createInitialState(options = {}) {
     _keypressHandler: null,
   };
   refreshState(state);
+  const env = options.env || {};
+  const stdout = options.stdout;
+  const configTheme =
+    state.mergedCfg && state.mergedCfg.tui && state.mergedCfg.tui.theme;
+  const ui = resolveUiOptions(
+    { theme: options.theme, glyphs: options.glyphs, configTheme },
+    { env, stdout }
+  );
   state.ui = {
-    ...(state.ui || {}),
-    theme: (state.ui && state.ui.theme) || "mono",
-    glyphs: (state.ui && state.ui.glyphs) || "ascii",
+    theme: ui.theme,
+    glyphs: ui.glyphs,
     lang: resolveLang(
       {
         lang: options.lang,
         configLang:
           state.mergedCfg && state.mergedCfg.tui && state.mergedCfg.tui.lang,
       },
-      { env: options.env || {} }
+      { env }
     ),
   };
+  setUiColorDepth(state, detectCapabilities({ env, stdout }).colorDepth);
   return state;
 }
 
@@ -1529,10 +1564,12 @@ function openLanguageModal(state) {
 
 function applyLanguageSelection(state, nextLang) {
   const normalized = normalizeLang(nextLang) || "zh";
+  const uiDepth = state.ui ? state.ui.colorDepth : undefined;
   state.ui = {
     ...(state.ui || { theme: "mono", glyphs: "ascii" }),
     lang: normalized,
   };
+  if (uiDepth !== undefined) setUiColorDepth(state, uiDepth);
   const hadRawError = Boolean(state.rawError);
   let saved = false;
   if (!hadRawError) {
@@ -1543,6 +1580,7 @@ function applyLanguageSelection(state, nextLang) {
     };
     saved = persist(state, "tui", "lang");
     state.ui = { ...(state.ui || {}), lang: normalized };
+    if (uiDepth !== undefined) setUiColorDepth(state, uiDepth);
   }
   closeModal(state);
   const base = tr(state, "status.langSwitched");
@@ -1591,6 +1629,94 @@ function handleLanguageKey(state, modal, str, key) {
     return;
   }
   if (name === "escape" || str === "q") {
+    closeModal(state);
+  }
+}
+
+function openThemeModal(state) {
+  const options = THEME_OPTIONS;
+  const currentTheme = (state.ui && state.ui.theme) || "mono";
+  const focusIndex = Math.max(
+    0,
+    options.findIndex((o) => o && o.id === currentTheme)
+  );
+  openModal(state, {
+    type: "theme",
+    title: tr(state, "themeModal.title"),
+    options,
+    focusIndex,
+    originalTheme: currentTheme,
+    savedTheme: currentTheme,
+    noColor: Boolean(process.env && process.env.NO_COLOR),
+  });
+}
+
+function applyThemeSelection(state, nextTheme) {
+  const theme = THEME_VALUES.includes(nextTheme) ? nextTheme : "mono";
+  setUiTheme(state, theme);
+  const hadRawError = Boolean(state.rawError);
+  let saved = false;
+  if (!hadRawError) {
+    const rawTarget = getRaw(state);
+    rawTarget.tui = {
+      ...(isPlainObject(rawTarget.tui) ? rawTarget.tui : {}),
+      theme,
+    };
+    saved = persist(state, "tui", "theme");
+    setUiTheme(state, theme);
+  }
+  closeModal(state);
+  const base = tr(state, "status.themeSwitched", { theme });
+  const sessionOnly = hadRawError || !saved;
+  state.statusMessage = sessionOnly
+    ? `${base} (${tr(state, "status.themeSessionOnly")})`
+    : base;
+  state.statusAt = Date.now();
+  if (!sessionOnly) state.errorMessage = "";
+}
+
+function handleThemeKey(state, modal, str, key) {
+  const options =
+    Array.isArray(modal.options) && modal.options.length > 0
+      ? modal.options
+      : THEME_OPTIONS;
+  const len = options.length;
+  if (len === 0) {
+    closeModal(state);
+    return;
+  }
+  let idx = Number.isInteger(modal.focusIndex) ? modal.focusIndex : 0;
+  if (idx < 0 || idx >= len) idx = 0;
+  const name = key && key.name;
+  if (name === "up" || str === "k") {
+    modal.focusIndex = (idx - 1 + len) % len;
+    const target = options[modal.focusIndex];
+    if (target) setUiTheme(state, target.id);
+    return;
+  }
+  if (name === "down" || str === "j") {
+    modal.focusIndex = (idx + 1) % len;
+    const target = options[modal.focusIndex];
+    if (target) setUiTheme(state, target.id);
+    return;
+  }
+  if (str === "1" || str === "2" || str === "3") {
+    const target = options[Number(str) - 1];
+    if (target) applyThemeSelection(state, target.id);
+    return;
+  }
+  if (
+    name === "return" ||
+    name === "enter" ||
+    name === "space" ||
+    str === " "
+  ) {
+    const target = options[idx];
+    if (target) applyThemeSelection(state, target.id);
+    return;
+  }
+  if (name === "escape" || str === "q") {
+    setUiTheme(state, modal.originalTheme || "mono");
     closeModal(state);
   }
 }
@@ -2591,6 +2717,8 @@ function handleKeypress(state, str, key) {
       handleConfirmKey(state, modal, str, key);
     } else if (modal.type === "language") {
       handleLanguageKey(state, modal, str, key);
+    } else if (modal.type === "theme") {
+      handleThemeKey(state, modal, str, key);
     } else if (modal.type === "help") {
       handleHelpKey(state, modal, str, key);
     } else {
@@ -2602,6 +2730,11 @@ function handleKeypress(state, str, key) {
 
   if (str === "L" || str === "l") {
     openLanguageModal(state);
+    safeRender(state);
+    return;
+  }
+  if (str === "T") {
+    openThemeModal(state);
     safeRender(state);
     return;
   }
@@ -2741,6 +2874,7 @@ function safeRender(state) {
     const rows = process.stdout.rows || 24;
     const output = screenLib.renderScreen(state, cols, rows, {
       ...state.ui,
+      colorDepth: state.ui && state.ui.colorDepth,
       tick: state.uiTick || 0,
     });
     const lines = output.split("\n");
@@ -2836,8 +2970,13 @@ function main() {
     env: process.env,
   });
   const ui = resolveUiOptions(
-    { theme: parsed.theme, glyphs: parsed.glyphs },
-    { stdout: process.stdout }
+    {
+      theme: parsed.theme,
+      glyphs: parsed.glyphs,
+      configTheme:
+        state.mergedCfg && state.mergedCfg.tui && state.mergedCfg.tui.theme,
+    },
+    { env: process.env, stdout: process.stdout }
   );
   state.ui = {
     theme: ui.theme,
@@ -2851,6 +2990,13 @@ function main() {
       { env: process.env }
     ),
   };
+  setUiColorDepth(
+    state,
+    detectCapabilities({
+      env: process.env,
+      stdout: process.stdout,
+    }).colorDepth
+  );
   startApp(state);
 }
 

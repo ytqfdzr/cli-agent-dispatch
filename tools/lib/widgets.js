@@ -95,11 +95,89 @@ function box(p, options = {}) {
   return [top, ...body, bottom];
 }
 
+function columnMin(c) {
+  const m = c && c.min !== undefined ? toInt(c.min) : 3;
+  return Math.max(0, m);
+}
+
+function columnFlex(c) {
+  const f = c ? Number(c.flex) : 0;
+  return Number.isFinite(f) && f > 0 ? f : 0;
+}
+
+function columnMax(c) {
+  if (!c || c.max === undefined || c.max === null) return null;
+  const m = Number(c.max);
+  if (!Number.isFinite(m)) return null;
+  return Math.max(0, Math.floor(m));
+}
+
+function cellText(row, key) {
+  const cellsObj = row && row.cells && typeof row.cells === "object" ? row.cells : {};
+  const raw = cellsObj[key];
+  return raw == null ? "" : String(raw);
+}
+
+// Natural (content-driven) width of every column: title + ALL rows (not only the
+// visible ones, so widths stay stable while scrolling), capped by `max` and
+// floored by `min`.
+function columnNaturals(columns, rows) {
+  const cols = Array.isArray(columns) ? columns : [];
+  const rowList = Array.isArray(rows) ? rows : [];
+  return cols.map((c) => {
+    const title = c && c.title != null ? String(c.title) : "";
+    let w = displayWidth(stripAnsi(title));
+    for (const row of rowList) {
+      const cw = displayWidth(stripAnsi(cellText(row, c ? c.key : undefined)));
+      if (cw > w) w = cw;
+    }
+    const max = columnMax(c);
+    if (max !== null) w = Math.min(w, max);
+    return Math.max(w, columnMin(c));
+  });
+}
+
+function tableNaturalWidth(columns, rows) {
+  return columnNaturals(columns, rows).reduce((a, b) => a + b, 0);
+}
+
+function distributeExtra(widths, extra, flexes, ncols) {
+  if (extra <= 0) return;
+  const flexSum = flexes.reduce((a, b) => a + b, 0);
+  if (flexSum > 0) {
+    let used = 0;
+    for (let i = 0; i < ncols; i++) {
+      if (flexes[i] > 0) {
+        const share = Math.floor((extra * flexes[i]) / flexSum);
+        widths[i] += share;
+        used += share;
+      }
+    }
+    let rem = extra - used;
+    let i = 0;
+    let guard = 0;
+    while (rem > 0 && guard < extra + ncols + 10) {
+      if (flexes[i % ncols] > 0) {
+        widths[i % ncols] += 1;
+        rem -= 1;
+      }
+      i += 1;
+      guard += 1;
+    }
+  } else {
+    widths[ncols - 1] += extra;
+  }
+}
+
 function tabBar(p, tabs, activeId, width) {
   const target = toInt(width);
   if (target <= 0) return "";
   const list = Array.isArray(tabs) ? tabs : [];
   const glyph = glyphOf(p, "ellipsis", "…");
+  const activeToken =
+    p && typeof p.hasToken === "function" && p.hasToken("tabActive")
+      ? "tabActive"
+      : "selected";
 
   const build = (useShort) =>
     list
@@ -113,7 +191,7 @@ function tabBar(p, tabs, activeId, width) {
         const label = String(raw == null ? "" : raw);
         const core = ` ${label} `;
         return t && t.id === activeId
-          ? p.paint("selected", core)
+          ? p.paint(activeToken, core)
           : p.paint("muted", core);
       })
       .join(" ");
@@ -158,43 +236,62 @@ function table(p, options = {}) {
   const sbReserve = useSb ? 1 : 0;
   const avail = Math.max(0, width - prefixW - sepCount - sbReserve);
 
-  const mins = columns.map((c) => {
-    const m = c && c.min !== undefined ? toInt(c.min) : 3;
-    return Math.max(0, m);
-  });
+  const mins = columns.map((c) => columnMin(c));
   const sumMins = mins.reduce((a, b) => a + b, 0);
-  const flexes = columns.map((c) => {
-    const f = c ? Number(c.flex) : 0;
-    return Number.isFinite(f) && f > 0 ? f : 0;
-  });
+  const flexes = columns.map((c) => columnFlex(c));
+  const autoWidth = opts.autoWidth === true;
   let widths;
-  if (sumMins <= avail) {
-    widths = mins.slice();
-    const extra = avail - sumMins;
-    const flexSum = flexes.reduce((a, b) => a + b, 0);
-    if (flexSum > 0) {
-      let used = 0;
+  if (autoWidth) {
+    const naturals = columnNaturals(columns, rows);
+    const sumNat = naturals.reduce((a, b) => a + b, 0);
+    if (sumNat <= avail) {
+      widths = naturals.slice();
+      distributeExtra(widths, avail - sumNat, flexes, ncols);
+    } else if (sumMins <= avail) {
+      widths = naturals.slice();
+      let over = sumNat - avail;
+      const flexIdx = [];
+      const restIdx = [];
       for (let i = 0; i < ncols; i++) {
-        if (flexes[i] > 0) {
-          const share = Math.floor((extra * flexes[i]) / flexSum);
-          widths[i] += share;
-          used += share;
-        }
+        if (flexes[i] > 0) flexIdx.push(i);
+        else restIdx.push(i);
       }
-      let rem = extra - used;
-      let i = 0;
-      let guard = 0;
-      while (rem > 0 && guard < extra + ncols + 10) {
-        if (flexes[i % ncols] > 0) {
-          widths[i % ncols] += 1;
-          rem -= 1;
+      const shrink = (idxs) => {
+        while (over > 0) {
+          let best = -1;
+          let bestSlack = 0;
+          let bestFlex = -1;
+          for (const i of idxs) {
+            const slack = widths[i] - mins[i];
+            if (slack <= 0) continue;
+            if (slack > bestSlack || (slack === bestSlack && flexes[i] > bestFlex)) {
+              best = i;
+              bestSlack = slack;
+              bestFlex = flexes[i];
+            }
+          }
+          if (best < 0) break;
+          widths[best] -= 1;
+          over -= 1;
         }
-        i += 1;
-        guard += 1;
+      };
+      shrink(flexIdx);
+      shrink(restIdx);
+    } else if (sumMins > 0) {
+      widths = mins.map((m) => Math.floor((m * avail) / sumMins));
+      let rem = avail - widths.reduce((a, b) => a + b, 0);
+      let i = ncols - 1;
+      while (rem > 0) {
+        widths[((i % ncols) + ncols) % ncols] += 1;
+        rem -= 1;
+        i -= 1;
       }
     } else {
-      widths[ncols - 1] += extra;
+      widths = mins.map(() => 0);
     }
+  } else if (sumMins <= avail) {
+    widths = mins.slice();
+    distributeExtra(widths, avail - sumMins, flexes, ncols);
   } else if (sumMins > 0) {
     widths = mins.map((m) => Math.floor((m * avail) / sumMins));
     let rem = avail - widths.reduce((a, b) => a + b, 0);
@@ -232,7 +329,11 @@ function table(p, options = {}) {
     });
     const plain =
       " ".repeat(prefixW) + cells.join(" ") + (useSb ? " " : "");
-    const styled = p.underline(p.paint("muted", plain));
+    const hasTableHeader =
+      p && typeof p.hasToken === "function" && p.hasToken("tableHeader");
+    const styled = hasTableHeader
+      ? p.paint("tableHeader", plain)
+      : p.underline(p.paint("muted", plain));
     out.push(normalizeLine(styled, width, glyph));
   }
 
@@ -247,6 +348,7 @@ function table(p, options = {}) {
     const cellsObj =
       row.cells && typeof row.cells === "object" ? row.cells : {};
     const isSel = idx === sel;
+    const rowFocused = opts.focused !== false;
     const cellTexts = columns.map((c, i) => {
       const raw = c ? cellsObj[c.key] : undefined;
       return alignWidth(
@@ -259,8 +361,18 @@ function table(p, options = {}) {
     const prefix = isSel ? cursorGlyph : " ".repeat(prefixW);
     const mainPlain = prefix + cellTexts.join(" ");
     let mainStyled;
-    if (isSel) mainStyled = p.paint("selected", mainPlain);
-    else if (row.tone && toneTokens[row.tone]) {
+    if (isSel) {
+      // Selected row always wins over row.tone (e.g. dim on disabled rows) so the
+      // selection bar stays readable; unfocused panes use a softer token.
+      let selToken = "selected";
+      if (!rowFocused) {
+        selToken =
+          p && typeof p.hasToken === "function" && p.hasToken("selectedInactive")
+            ? "selectedInactive"
+            : "muted";
+      }
+      mainStyled = p.paint(selToken, mainPlain);
+    } else if (row.tone && toneTokens[row.tone]) {
       mainStyled = p.paint(toneTokens[row.tone], mainPlain);
     } else {
       mainStyled = mainPlain;
@@ -444,6 +556,7 @@ module.exports = {
   box,
   tabBar,
   table,
+  tableNaturalWidth,
   keyHints,
   badge,
   scrollbar,

@@ -118,7 +118,8 @@ npm run tui
 
 #### 主题与字形
 
-- 默认主题为 `mono`（无色，仅依靠粗体/反显区分层级）。
+- 默认主题采用 **Nord 北欧灰蓝**风格并按色深自动适配：支持 24-bit TrueColor 时启用精细 RGB，256 色终端自动降级到 256 色，低色深回退 `mono`（无色，仅粗体/反显）；运行时可按 **`T`** 键实时预览并切换主题（`Nord 深色 / Nord 浅色 / 无色极简`，写入 `tui.theme` 持久化）。
+- 表格列宽按内容与窗口宽度自适应；双栏区分聚焦/非聚焦选中行，并对 `tier` 档位、状态、星标、Preview 链条语义着色；窗口较窄时「模型与泳道」页自动改为上下布局。
 - `--theme dark` 或 `--theme light`（也可写 `--theme=dark`）切换深/浅色配色；非法值会报错退出。
 - `--ascii` 强制 ASCII 字形（框线使用 `+-|`），`--unicode` 强制 Unicode 字形（制表符框线）。
 - 环境变量：`ROUTER_TUI_THEME`（`mono|dark|light`）、`ROUTER_TUI_GLYPHS`（`ascii|unicode`）、`NO_COLOR`（非空时强制 `mono` 无色）。
