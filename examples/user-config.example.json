@@ -9,6 +9,7 @@
       "baseArgs": [
         "run",
         "--model", "{model}",
+        "--auto",
         "--format", "json"
       ],
       "effortFlag": "",

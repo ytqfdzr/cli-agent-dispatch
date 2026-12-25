@@ -11,13 +11,49 @@ const SKILL_DIR = path.resolve(__dirname, "..");
 const trustManager = require("./trust-manager.js");
 
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT)/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
 
 const PLATFORM_COOLDOWN_RE =
-  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in)/i;
+  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required)/i;
 
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
+const EFFORT_RANK = { none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+
+function clampEffortToSupported(effort, supportedEfforts) {
+  if (
+    !Array.isArray(supportedEfforts) ||
+    supportedEfforts.length === 0 ||
+    !effort ||
+    supportedEfforts.includes(effort)
+  ) {
+    return effort;
+  }
+  if (!Object.prototype.hasOwnProperty.call(EFFORT_RANK, effort)) {
+    return supportedEfforts[0];
+  }
+  const targetRank = EFFORT_RANK[effort];
+  let below = null;
+  for (const value of supportedEfforts) {
+    if (!Object.prototype.hasOwnProperty.call(EFFORT_RANK, value)) continue;
+    const rank = EFFORT_RANK[value];
+    if (rank <= targetRank && (below === null || rank > EFFORT_RANK[below])) {
+      below = value;
+    }
+  }
+  if (below !== null) return below;
+  let min = supportedEfforts[0];
+  for (const value of supportedEfforts) {
+    if (!Object.prototype.hasOwnProperty.call(EFFORT_RANK, value)) continue;
+    if (
+      !Object.prototype.hasOwnProperty.call(EFFORT_RANK, min) ||
+      EFFORT_RANK[value] < EFFORT_RANK[min]
+    ) {
+      min = value;
+    }
+  }
+  return min;
+}
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -220,11 +256,16 @@ function resolveAdapterModel(modelRef, adapter, modelCatalog = {}) {
     contextWindow: catalogEntry.contextWindow,
   };
   if (!entry) {
+    const supportedEfforts =
+      Array.isArray(catalogEntry.supportedEfforts) && catalogEntry.supportedEfforts.length > 0
+        ? catalogEntry.supportedEfforts
+        : undefined;
     return {
       logicalModel: modelRef,
       model: modelRef,
       resolvedModel: modelRef,
       ...baseProps,
+      ...(supportedEfforts ? { supportedEfforts } : {}),
       mapped: false,
     };
   }
@@ -237,6 +278,15 @@ function resolveAdapterModel(modelRef, adapter, modelCatalog = {}) {
     platformProps = entry;
   }
   const merged = { ...baseProps, ...platformProps };
+  const platformEfforts =
+    Array.isArray(platformProps.supportedEfforts) && platformProps.supportedEfforts.length > 0
+      ? platformProps.supportedEfforts
+      : null;
+  const catalogEfforts =
+    Array.isArray(catalogEntry.supportedEfforts) && catalogEntry.supportedEfforts.length > 0
+      ? catalogEntry.supportedEfforts
+      : null;
+  const supportedEfforts = platformEfforts || catalogEfforts;
   return {
     logicalModel: modelRef,
     model: resolvedId,
@@ -244,6 +294,7 @@ function resolveAdapterModel(modelRef, adapter, modelCatalog = {}) {
     tier: merged.tier,
     reasoningEffort: merged.reasoningEffort,
     contextWindow: merged.contextWindow,
+    ...(supportedEfforts ? { supportedEfforts } : {}),
     mapped: Boolean(entry),
   };
 }
@@ -317,9 +368,13 @@ function expandLaneCandidates(laneCfg, cfg, opts, profile) {
         reasoningEffort: resolved.reasoningEffort,
         contextWindow: resolved.contextWindow,
       };
+      if (resolved.supportedEfforts) item.supportedEfforts = resolved.supportedEfforts;
       if (isPlainObject(overrides)) {
         for (const key of ["tier", "reasoningEffort", "contextWindow"]) {
           if (overrides[key] !== undefined) item[key] = overrides[key];
+        }
+        if (overrides.supportedEfforts !== undefined) {
+          item.supportedEfforts = overrides.supportedEfforts;
         }
       }
       expanded.push(item);
@@ -339,6 +394,8 @@ function expandLaneCandidates(laneCfg, cfg, opts, profile) {
     const adapter = adapters[raw.cli];
     const resolved = adapter ? resolveAdapterModel(raw.model, adapter, catalog) : null;
     if (resolved && resolved.mapped) {
+      const supportedEfforts =
+        raw.supportedEfforts !== undefined ? raw.supportedEfforts : resolved.supportedEfforts;
       expanded.push({
         ...raw,
         logicalModel: raw.model,
@@ -349,12 +406,18 @@ function expandLaneCandidates(laneCfg, cfg, opts, profile) {
           raw.reasoningEffort !== undefined ? raw.reasoningEffort : resolved.reasoningEffort,
         contextWindow:
           raw.contextWindow !== undefined ? raw.contextWindow : resolved.contextWindow,
+        ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
       });
     } else {
+      const supportedEfforts =
+        raw.supportedEfforts !== undefined
+          ? raw.supportedEfforts
+          : resolved && resolved.supportedEfforts;
       expanded.push({
         ...raw,
         logicalModel: raw.model,
         resolvedModel: raw.model,
+        ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
       });
     }
   }
@@ -449,6 +512,7 @@ function resolveTuning(candidate, profile, opts) {
   if (profile.capContext && !isFree && !opts.contextOverride) {
     context = profile.capContext;
   }
+  effort = clampEffortToSupported(effort, candidate.supportedEfforts);
   return { effort, context };
 }
 
@@ -473,17 +537,34 @@ function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
       .replaceAll("{maxTurns}", String(vars.maxTurns));
 
   const args = (adapter.baseArgs || []).map(interpolate);
-  if (effort && adapter.effortFlag) args.push(adapter.effortFlag, effort);
+  if (effort && adapter.effortFlag) {
+    const effortValue = adapter.effortTemplate
+      ? String(adapter.effortTemplate).replaceAll("{effort}", effort)
+      : effort;
+    args.push(adapter.effortFlag, effortValue);
+  }
   if (context && adapter.contextFlag) args.push(adapter.contextFlag, context);
   let attachmentsAdded = false;
+  let dashInserted = false;
   if (adapter.attachFlag && opts.attachments && opts.attachments.length > 0) {
-    for (const f of opts.attachments) {
-      args.push(adapter.attachFlag, path.resolve(f));
-      attachmentsAdded = true;
+    if (adapter.attachFlag === "@") {
+      if (adapter.positionalPrompt) {
+        args.push("--");
+        dashInserted = true;
+      }
+      for (const f of opts.attachments) {
+        args.push("@" + path.resolve(f));
+        attachmentsAdded = true;
+      }
+    } else {
+      for (const f of opts.attachments) {
+        args.push(adapter.attachFlag, path.resolve(f));
+        attachmentsAdded = true;
+      }
     }
   }
   if (adapter.positionalPrompt) {
-    if (attachmentsAdded) args.push("--");
+    if (attachmentsAdded && !dashInserted) args.push("--");
     args.push(vars.prompt);
   }
   return { cmd: adapter.bin || candidate.cli, args, effort, context };
@@ -1047,6 +1128,7 @@ module.exports = {
   resolveEffectivePlatformPriority,
   expandLaneCandidates,
   getCooldownExpiry,
+  clampEffortToSupported,
   loadCooldowns,
   saveCooldown,
   selectCandidates,

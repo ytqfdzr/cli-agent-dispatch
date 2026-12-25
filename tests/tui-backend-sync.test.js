@@ -164,10 +164,10 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     assert.equal(state.presetError, null);
     assert.ok(state.activePresets.length >= 1);
 
-    // Tab1 shows the four configured platforms.
+    // Tab1 shows the five configured platforms.
     press(state, "1", { name: "1" });
     const adapterNames = Object.keys(state.mergedCfg.adapters || {});
-    assert.deepEqual(adapterNames, ["codebuddy", "qoder", "codearts", "codex"]);
+    assert.deepEqual(adapterNames, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
 
     // Tab2 shows the configured logical models and lanes.
     press(state, "2", { name: "2" });
@@ -273,7 +273,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
       cooldownFile,
       presets: [mockPresetPath],
     });
-    assert.equal(Object.keys(state.mergedCfg.adapters).length, 4);
+    assert.equal(Object.keys(state.mergedCfg.adapters).length, 5);
     assert.equal(state.presetError, null);
 
     // Mapping subview edit (openMappingForm).
@@ -364,16 +364,21 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   assert.equal(preset.adapters.qoder.contextFlag, "");
   assert.equal(preset.adapters.codearts.effortFlag, "--variant");
   assert.equal(preset.adapters.codearts.attachFlag, "-f");
+  assert.equal(preset.adapters.doubao.effortFlag, "--effort");
+  assert.equal(preset.adapters.doubao.attachFlag, "");
+  assert.equal(preset.adapters.doubao.positionalPrompt, false);
   assert.equal(preset.adapters.codex.effortFlag, "-c");
 
   for (const key of [
     "codebuddy",
     "qoder",
     "codearts",
+    "doubao",
     "opencode",
     "claude",
     "codex",
     "gemini",
+    "pi",
     "custom",
   ]) {
     assert.ok(ADAPTER_PRESETS[key], `ADAPTER_PRESETS.${key} exists`);
@@ -390,7 +395,12 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
     ADAPTER_PRESETS.codearts.quotaErrorRegex,
     "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")"
   );
-  for (const key of ["codebuddy", "qoder"]) {
+  assert.equal(ADAPTER_PRESETS.doubao.bin, "doubao");
+  assert.equal(ADAPTER_PRESETS.doubao.effortFlag, "--effort");
+  assert.equal(ADAPTER_PRESETS.doubao.attachFlag, "");
+  assert.equal(ADAPTER_PRESETS.doubao.positionalPrompt, false);
+  assert.equal(ADAPTER_PRESETS.doubao.quotaErrorRegex, preset.adapters.doubao.quotaErrorRegex);
+  for (const key of ["codebuddy", "qoder", "doubao"]) {
     assert.deepEqual(
       ADAPTER_PRESETS[key].baseArgs,
       preset.adapters[key].baseArgs,
@@ -572,4 +582,114 @@ test("lane candidate add/edit uses callable model enum options without resolvedI
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("T14 ADAPTER_PRESETS includes pi and matches real claude/opencode/pi adapter fields", () => {
+  assert.ok(ADAPTER_PRESETS.pi, "ADAPTER_PRESETS.pi exists");
+  assert.equal(ADAPTER_PRESETS.pi.key, "pi");
+  assert.equal(ADAPTER_PRESETS.pi.bin, "pi");
+  assert.deepEqual(ADAPTER_PRESETS.pi.baseArgs, [
+    "-p",
+    "--mode",
+    "json",
+    "--model",
+    "{model}",
+    "--no-session",
+    "--approve",
+  ]);
+  assert.equal(ADAPTER_PRESETS.pi.effortFlag, "--thinking");
+  assert.equal(ADAPTER_PRESETS.pi.contextFlag, "");
+  assert.equal(ADAPTER_PRESETS.pi.attachFlag, "@");
+  assert.equal(ADAPTER_PRESETS.pi.positionalPrompt, true);
+  assert.equal(
+    ADAPTER_PRESETS.pi.quotaErrorRegex,
+    "(\"stopReason\":\"error\"|model_not_supported|model_deprecated|API error|No API key|not_ready|rate[_ -]?limit|quota|insufficient|unauthorized|401|403|429)"
+  );
+  assert.equal(ADAPTER_PRESETS.pi.sampleModel, "github-copilot-auto/auto");
+
+  assert.equal(ADAPTER_PRESETS.claude.key, "claude");
+  assert.equal(ADAPTER_PRESETS.claude.bin, "claude");
+  assert.deepEqual(ADAPTER_PRESETS.claude.baseArgs, [
+    "-p",
+    "--model",
+    "{model}",
+    "--permission-mode",
+    "bypassPermissions",
+    "--max-turns",
+    "{maxTurns}",
+    "--disallowedTools",
+    "Bash(git commit:*),Bash(git push:*)",
+    "--output-format",
+    "json",
+  ]);
+  assert.equal(ADAPTER_PRESETS.claude.effortFlag, "--effort");
+  assert.equal(ADAPTER_PRESETS.claude.attachFlag, "");
+  assert.equal(ADAPTER_PRESETS.claude.positionalPrompt, true);
+  assert.equal(
+    ADAPTER_PRESETS.claude.quotaErrorRegex,
+    "(unrecognized_model|There's an issue with the selected model|\"is_error\":true|authentication_error|rate[_ -]?limit|overloaded_error|insufficient|429)"
+  );
+  assert.equal(ADAPTER_PRESETS.claude.sampleModel, "sonnet");
+
+  assert.equal(ADAPTER_PRESETS.opencode.key, "opencode");
+  assert.equal(ADAPTER_PRESETS.opencode.bin, "opencode");
+  assert.deepEqual(ADAPTER_PRESETS.opencode.baseArgs, [
+    "run",
+    "--model",
+    "{model}",
+    "--auto",
+    "--format",
+    "json",
+  ]);
+  assert.equal(ADAPTER_PRESETS.opencode.effortFlag, "");
+  assert.equal(ADAPTER_PRESETS.opencode.contextFlag, "");
+  assert.equal(ADAPTER_PRESETS.opencode.attachFlag, "-f");
+  assert.equal(ADAPTER_PRESETS.opencode.positionalPrompt, true);
+  assert.equal(
+    ADAPTER_PRESETS.opencode.quotaErrorRegex,
+    "(provider\\.no-route|Model unavailable|Variant unavailable|\"type\":\"error\"|unauthorized|rate[_ -]?limit|insufficient|429)"
+  );
+  assert.equal(ADAPTER_PRESETS.opencode.sampleModel, "opencode/deepseek-v4.1-flash-free");
+});
+
+test("T15 ADAPTER_PRESETS includes agy and codex stays byte-identical to preset adapters.codex", () => {
+  const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
+  assert.ok(ADAPTER_PRESETS.agy, "ADAPTER_PRESETS.agy exists");
+
+  // codex preset fields fully identical to the shipped default preset
+  const codex = ADAPTER_PRESETS.codex;
+  const presetCodex = preset.adapters.codex;
+  assert.deepEqual(codex.baseArgs, presetCodex.baseArgs);
+  assert.equal(codex.effortFlag, presetCodex.effortFlag);
+  assert.equal(codex.effortTemplate, presetCodex.effortTemplate);
+  assert.equal(codex.contextFlag, presetCodex.contextFlag);
+  assert.equal(codex.attachFlag, presetCodex.attachFlag);
+  assert.equal(codex.positionalPrompt, presetCodex.positionalPrompt);
+  assert.equal(codex.quotaErrorRegex, presetCodex.quotaErrorRegex);
+  assert.equal(codex.effortTemplate, "model_reasoning_effort={effort}");
+
+  // agy declaration matches official docs
+  const agy = ADAPTER_PRESETS.agy;
+  assert.equal(agy.key, "agy");
+  assert.equal(agy.bin, "agy");
+  assert.deepEqual(agy.baseArgs, [
+    "-p",
+    "{prompt}",
+    "--model",
+    "{model}",
+    "--dangerously-skip-permissions",
+    "--output-format",
+    "json",
+  ]);
+  assert.equal(agy.effortFlag, "--effort");
+  assert.equal(agy.contextFlag, "");
+  assert.equal(agy.attachFlag, "");
+  assert.equal(agy.positionalPrompt, false);
+  assert.deepEqual(agy.trust, {
+    file: "~/.gemini/antigravity-cli/settings.json",
+    format: "json-array",
+    keyPath: ["trustedWorkspaces"],
+    pathStyle: "native",
+  });
+  assert.equal(agy.sampleModel, "gemini-4-hydrogen");
 });

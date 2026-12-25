@@ -2,7 +2,7 @@
   "meta": {
     "name": "default-cn-multi-cli",
     "version": "2.0.0",
-    "description": "四 CLI 池（CodeBuddy / Qoder / Huawei CodeArts / Codex CLI）8 泳道默认模型定位包"
+    "description": "五 CLI 池（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI）8 泳道默认模型定位包"
   },
   "commanderHints": [
     "常规 85% 编码与外部排错优先走 main（1214 主力；小改可传 --context 200k 控费）；只读侦察与日志压噪走 scout；算法/数据处理/Rust 与轻量调优走 algo-opt",
@@ -16,6 +16,7 @@
     "codebuddy",
     "qoder",
     "codearts",
+    "doubao",
     "codex"
   ],
   "models": {
@@ -134,6 +135,7 @@
         "codebuddy",
         "qoder",
         "codearts",
+        "doubao",
         "codex"
       ],
       "allowedTiers": [],
@@ -146,6 +148,7 @@
         "qoder",
         "codebuddy",
         "codearts",
+        "doubao",
         "codex"
       ],
       "allowedTiers": [],
@@ -158,6 +161,20 @@
         "codearts",
         "codebuddy",
         "qoder",
+        "doubao",
+        "codex"
+      ],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-doubao": {
+      "description": "优先消耗字节跳动 Doubao CLI 配额池",
+      "poolPriority": [
+        "doubao",
+        "codebuddy",
+        "qoder",
+        "codearts",
         "codex"
       ],
       "allowedTiers": [],
@@ -170,7 +187,8 @@
         "codex",
         "codebuddy",
         "qoder",
-        "codearts"
+        "codearts",
+        "doubao"
       ],
       "allowedTiers": [],
       "downgradeEffort": false,
@@ -263,16 +281,75 @@
         "kimi-k3.1-pro": "huaweicloud-maas/kimi-k3.1-pro"
       }
     },
+    "doubao": {
+      "bin": "doubao",
+      "baseArgs": [
+        "-C",
+        "{workDir}",
+        "-p",
+        "{prompt}",
+        "--model",
+        "{model}",
+        "--permission-mode",
+        "always_allow",
+        "--output-format",
+        "json"
+      ],
+      "effortFlag": "--effort",
+      "contextFlag": "",
+      "attachFlag": "",
+      "positionalPrompt": false,
+      "quotaErrorRegex": "(auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|\"is_error\":true|\"subtype\":\"error_during_execution\")",
+      "sampleModel": "person-deepseek-v4-1-flash-261017",
+      "models": {
+        "qwen3.8-flash": {
+          "id": "person-qwen3-8-flash",
+          "supportedEfforts": ["low", "high", "xhigh"]
+        },
+        "deepseek-flash-1017": {
+          "id": "person-deepseek-v4-1-flash-261017",
+          "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "minimax-m4": {
+          "id": "person-minimax-m4",
+          "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "step-5": {
+          "id": "person-step-5",
+          "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "qwen4-max": {
+          "id": "person-qwen4-max",
+          "supportedEfforts": ["low", "high", "xhigh"]
+        },
+        "kimi-k3.1-pro": {
+          "id": "person-kimi-k3-1-pro-261111",
+          "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
+        },
+        "glm-5.3-flash": {
+          "id": "person-glm-5-3-flash-261111",
+          "supportedEfforts": ["low", "high", "max"]
+        },
+        "mimo-v2.6-pro": {
+          "id": "person-mimo-v2-6-pro",
+          "supportedEfforts": ["low", "medium", "high"]
+        }
+      }
+    },
     "codex": {
       "bin": "codex",
       "baseArgs": [
         "exec",
         "--model",
         "{model}",
+        "-C",
+        "{workDir}",
         "--sandbox",
         "workspace-write",
-        "--ask-for-approval",
-        "never",
+        "-c",
+        "approval_policy=never",
+        "--skip-git-repo-check",
+        "--ephemeral",
         "--json"
       ],
       "effortFlag": "-c",
@@ -280,7 +357,7 @@
       "contextFlag": "",
       "attachFlag": "-i",
       "positionalPrompt": true,
-      "quotaErrorRegex": "(usage limit|rate limit|insufficient_quota|Not logged in|429)",
+      "quotaErrorRegex": "(usage limit|rate limit|insufficient_quota|Not logged in|invalid_request_error|\"type\":\"turn\\.failed\"|\"type\":\"error\"|429)",
       "models": {
         "gpt-6.3-astra": "gpt-6.3-astra",
         "gpt-6.2-sol": "gpt-6.2-sol"
@@ -295,6 +372,7 @@
         "codebuddy",
         "codearts",
         "qoder",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -311,6 +389,7 @@
         "codebuddy",
         "qoder",
         "codearts",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -329,6 +408,7 @@
         "codebuddy",
         "qoder",
         "codearts",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -343,6 +423,7 @@
         "qoder",
         "codebuddy",
         "codearts",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -364,6 +445,7 @@
         "qoder",
         "codebuddy",
         "codearts",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -381,6 +463,7 @@
         "codearts",
         "codebuddy",
         "qoder",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -400,6 +483,7 @@
         "qoder",
         "codebuddy",
         "codearts",
+        "doubao",
         "codex"
       ],
       "candidates": [
@@ -413,7 +497,8 @@
         "codex",
         "codebuddy",
         "qoder",
-        "codearts"
+        "codearts",
+        "doubao"
       ],
       "candidates": [
         "gpt-6.3-astra",

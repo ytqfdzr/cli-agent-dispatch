@@ -13,15 +13,15 @@ const {
 const trustManager = require("./trust-manager.js");
 
 const PROBE_PROMPT = "Reply with OK only. Do not modify files or invoke tools.";
-const DEFAULT_PROBE_TIMEOUT_MS = 25000;
+const DEFAULT_PROBE_TIMEOUT_MS = 45000;
 const PRESENCE_TIMEOUT_MS = 5000;
 
 const UNKNOWN_OPTION_RE =
   /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in)/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
 const PSEUDO_SUCCESS_RE =
-  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found)/i;
+  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
 
 function isStructuredJsonSuccess(stdoutText) {
   const trimmed = String(stdoutText || "").trim();
@@ -33,13 +33,26 @@ function isStructuredJsonSuccess(stdoutText) {
       const item = items[i];
       if (!isPlainObject(item)) continue;
       if (item.type === "result") {
-        return item.is_error === false && item.subtype === "success";
+        return (
+          item.is_error === false &&
+          item.subtype === "success" &&
+          !item.api_error_status
+        );
+      }
+      if (
+        typeof item.status === "string" &&
+        Object.prototype.hasOwnProperty.call(item, "conversation_id")
+      ) {
+        return item.status === "SUCCESS" && !item.error;
       }
     }
     return false;
   } catch {}
-  // NDJSON event stream fallback (e.g. CodeArts / OpenCode --format json)
+  // NDJSON event stream fallback (e.g. CodeArts / OpenCode --format json, Pi --mode json)
   let hasStopFinish = false;
+  let hasPiAgentSuccess = false;
+  let hasCodexTurnCompleted = false;
+  let hasAgyStreamSuccess = false;
   for (const rawLine of trimmed.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -51,11 +64,40 @@ function isStructuredJsonSuccess(stdoutText) {
     }
     if (!isPlainObject(item)) continue;
     if (item.type === "error") return false;
+    if (item.type === "turn.failed") return false;
+    if (item.type === "turn.completed") hasCodexTurnCompleted = true;
+    if (item.event === "result" && isPlainObject(item.result)) {
+      if (item.result.status === "SUCCESS" && !item.result.error) {
+        hasAgyStreamSuccess = true;
+      } else {
+        return false;
+      }
+    }
+    if (
+      item.type === "message_end" &&
+      isPlainObject(item.message) &&
+      item.message.stopReason === "error"
+    ) {
+      return false;
+    }
+    if (item.type === "agent_end" && Array.isArray(item.messages) && item.messages.length > 0) {
+      const last = item.messages[item.messages.length - 1];
+      if (isPlainObject(last)) {
+        if (last.stopReason === "error") return false;
+        if (
+          last.stopReason === "stop" ||
+          last.stopReason === "end_turn" ||
+          last.stopReason === "length"
+        ) {
+          hasPiAgentSuccess = true;
+        }
+      }
+    }
     if (item.type === "step_finish" && isPlainObject(item.part) && item.part.reason === "stop") {
       hasStopFinish = true;
     }
   }
-  return hasStopFinish;
+  return hasStopFinish || hasPiAgentSuccess || hasCodexTurnCompleted || hasAgyStreamSuccess;
 }
 
 const ADAPTER_PRESETS = {
@@ -63,13 +105,14 @@ const ADAPTER_PRESETS = {
     key: "opencode",
     label: "OpenCode",
     bin: "opencode",
-    baseArgs: ["run", "--model", "{model}", "{prompt}"],
-    effortFlag: "--reasoning-effort",
+    baseArgs: ["run", "--model", "{model}", "--auto", "--format", "json"],
+    effortFlag: "",
     contextFlag: "",
-    attachFlag: "",
-    positionalPrompt: false,
-    quotaErrorRegex: "",
-    sampleModel: "default",
+    attachFlag: "-f",
+    positionalPrompt: true,
+    quotaErrorRegex:
+      "(provider\\.no-route|Model unavailable|Variant unavailable|\"type\":\"error\"|unauthorized|rate[_ -]?limit|insufficient|429)",
+    sampleModel: "opencode/deepseek-v4.1-flash-free",
   },
   codebuddy: {
     key: "codebuddy",
@@ -133,17 +176,19 @@ const ADAPTER_PRESETS = {
     quotaErrorRegex: "(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|ProviderModelNotFoundError|Model not found|\"type\":\"error\")",
     sampleModel: "huaweicloud-maas/deepseek-v4.1-flash-1017",
   },
-  claude: {
-    key: "claude",
-    label: "Claude Code",
-    bin: "claude",
+  doubao: {
+    key: "doubao",
+    label: "Doubao CLI",
+    bin: "doubao",
     baseArgs: [
+      "-C",
+      "{workDir}",
       "-p",
       "{prompt}",
       "--model",
       "{model}",
-      "--max-turns",
-      "{maxTurns}",
+      "--permission-mode",
+      "always_allow",
       "--output-format",
       "json",
     ],
@@ -151,20 +196,61 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "",
     positionalPrompt: false,
-    quotaErrorRegex: "",
+    quotaErrorRegex:
+      "(auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|\"is_error\":true|\"subtype\":\"error_during_execution\")",
+    sampleModel: "person-deepseek-v4-1-flash-261017",
+  },
+  claude: {
+    key: "claude",
+    label: "Claude Code",
+    bin: "claude",
+    baseArgs: [
+      "-p",
+      "--model",
+      "{model}",
+      "--permission-mode",
+      "bypassPermissions",
+      "--max-turns",
+      "{maxTurns}",
+      "--disallowedTools",
+      "Bash(git commit:*),Bash(git push:*)",
+      "--output-format",
+      "json",
+    ],
+    effortFlag: "--effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: true,
+    quotaErrorRegex:
+      "(unrecognized_model|There's an issue with the selected model|\"is_error\":true|authentication_error|rate[_ -]?limit|overloaded_error|insufficient|429)",
     sampleModel: "sonnet",
   },
   codex: {
     key: "codex",
     label: "Codex CLI",
     bin: "codex",
-    baseArgs: ["exec", "--model", "{model}", "{prompt}"],
-    effortFlag: "--reasoning-effort",
+    baseArgs: [
+      "exec",
+      "--model",
+      "{model}",
+      "-C",
+      "{workDir}",
+      "--sandbox",
+      "workspace-write",
+      "-c",
+      "approval_policy=never",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      "--json",
+    ],
+    effortFlag: "-c",
+    effortTemplate: "model_reasoning_effort={effort}",
     contextFlag: "",
-    attachFlag: "",
-    positionalPrompt: false,
-    quotaErrorRegex: "",
-    sampleModel: "gpt-5-codex",
+    attachFlag: "-i",
+    positionalPrompt: true,
+    quotaErrorRegex:
+      "(usage limit|rate limit|insufficient_quota|Not logged in|invalid_request_error|\"type\":\"turn\\.failed\"|\"type\":\"error\"|429)",
+    sampleModel: "gpt-6.3-astra",
   },
   gemini: {
     key: "gemini",
@@ -177,6 +263,54 @@ const ADAPTER_PRESETS = {
     positionalPrompt: false,
     quotaErrorRegex: "",
     sampleModel: "gemini-2.5-flash",
+  },
+  pi: {
+    key: "pi",
+    label: "Pi",
+    bin: "pi",
+    baseArgs: [
+      "-p",
+      "--mode",
+      "json",
+      "--model",
+      "{model}",
+      "--no-session",
+      "--approve",
+    ],
+    effortFlag: "--thinking",
+    contextFlag: "",
+    attachFlag: "@",
+    positionalPrompt: true,
+    quotaErrorRegex:
+      "(\"stopReason\":\"error\"|model_not_supported|model_deprecated|API error|No API key|not_ready|rate[_ -]?limit|quota|insufficient|unauthorized|401|403|429)",
+    sampleModel: "github-copilot-auto/auto",
+  },
+  agy: {
+    key: "agy",
+    label: "Antigravity CLI",
+    bin: "agy",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "--model",
+      "{model}",
+      "--dangerously-skip-permissions",
+      "--output-format",
+      "json",
+    ],
+    effortFlag: "--effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex:
+      "(authentication required|invalid model selection|\"status\":\"ERROR\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+    sampleModel: "gemini-4-hydrogen",
+    trust: {
+      file: "~/.gemini/antigravity-cli/settings.json",
+      format: "json-array",
+      keyPath: ["trustedWorkspaces"],
+      pathStyle: "native",
+    },
   },
   custom: {
     key: "custom",
@@ -362,6 +496,7 @@ async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {})
     tier: resolved.tier,
     reasoningEffort: resolved.reasoningEffort,
     contextWindow: resolved.contextWindow,
+    supportedEfforts: resolved.supportedEfforts,
   };
   const profile = isPlainObject(opts.profile)
     ? opts.profile

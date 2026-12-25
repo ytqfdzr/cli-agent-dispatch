@@ -1,20 +1,20 @@
 # 各 CLI 适配器无头调用与避坑手册
 
-本文面向人类用户，记录 `multi-cli-agent-router` 内置三家 CLI（CodeBuddy / Qoder / Huawei CodeArts）与自定义 CLI 的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
+本文面向人类用户，记录 `multi-cli-agent-router` 内置四家 CLI（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI）与自定义 CLI 的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
 
-## 1. 三家内置 CLI 能力与无头参数对比
+## 1. 四家内置 CLI 能力与无头参数对比
 
-| 能力项 | CodeBuddy | Qoder | Huawei CodeArts |
-| :--- | :--- | :--- | :--- |
-| 无头入口 | `codebuddy -p "<prompt>"` | `qoder -p "<prompt>"` | `codearts run ... "<prompt>"`（位置参数） |
-| 审批/自动执行参数 | `-y` | `--yolo` | `--auto`（沙箱自动审批）或 `--full-access`（完全访问） |
-| 模型参数 | `--model <model>` | `-m <model>` | `--model <provider/model>` |
-| 思考深度参数 | `--effort <effort>` | `--reasoning-effort <effort>` | `--variant <effort>` |
-| 附件参数 | 无 | `--attachment <file>` | `-f <file>` |
-| 输出格式 | `--output-format json` | `-o json` | `--format json` |
-| 原生 `--max-turns` | 支持 | 支持 | 不支持（需 Prompt 铁律兜底） |
-| 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 支持 `--disallowed-tools` | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） |
-| 工作目录参数 | 由进程 `cwd` 决定 | `-w <workDir>` | 由进程 `cwd` 决定 |
+| 能力项 | CodeBuddy | Qoder | Huawei CodeArts | Doubao CLI |
+| :--- | :--- | :--- | :--- | :--- |
+| 无头入口 | `codebuddy -p "<prompt>"` | `qoder -p "<prompt>"` | `codearts run ... "<prompt>"`（位置参数） | `doubao -C <workDir> -p "<prompt>"` |
+| 审批/自动执行参数 | `-y` | `--yolo` | `--auto`（沙箱自动审批）或 `--full-access`（完全访问） | `--permission-mode always_allow` |
+| 模型参数 | `--model <model>` | `-m <model>` | `--model <provider/model>` | `--model <id>` |
+| 思考深度参数 | `--effort <effort>` | `--reasoning-effort <effort>` | `--variant <effort>` | `--effort <effort>` |
+| 附件参数 | 无 | `--attachment <file>` | `-f <file>` | 无 |
+| 输出格式 | `--output-format json` | `-o json` | `--format json` | `--output-format json` |
+| 原生 `--max-turns` | 支持 | 支持 | 不支持（需 Prompt 铁律兜底） | 不支持（需 Prompt 铁律兜底） |
+| 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 支持 `--disallowed-tools` | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） |
+| 工作目录参数 | 由进程 `cwd` 决定 | `-w <workDir>` | 由进程 `cwd` 决定 | `-C <workDir>` |
 
 ## 2. CodeBuddy 接入与排错
 
@@ -102,7 +102,107 @@ export CODEARTS_CLI_SK="your-sk"
 - CodeArts 对不支持的 `--variant` 档位不会报错（静默忽略或按默认执行）。
 - `codearts.cmd` 默认可能弹出交互式自动升级提示并等待 stdin；路由器已为派单子进程关闭 stdin（`stdio: ["ignore", "pipe", "pipe"]`）规避卡死，并优先解析 `.exe`/`.cmd` 可执行文件。
 
-## 5. 接入自定义 CLI（`opencode` / `claude` / `codex` / `gemini` 等）
+## 5. 字节跳动 Doubao CLI 无头接入与避坑清单
+
+### 5.1 安装与登录鉴权
+
+- 安装 `@bytedance/doubao-cli` 后确保 `doubao` 命令在 `PATH` 中（本机实测 `doubao 2.41.1`）。
+- 首次使用先在交互终端执行 `doubao login` 完成账号登录；可用 `doubao auth status` 检查当前鉴权状态。
+- 未登录或身份验证服务不可达时会报 `auth_unavailable: 无法连接身份验证服务，请检查网络后重试请运行 \`doubao login\` 后重试。`（exit 3）；路由器会将 `auth_unavailable` / `doubao login` / `无法连接身份验证服务` 识别为额度/鉴权故障并记录冷却（`doubao:*` 平台级冷却），同时探活阶段判为 `WARN`。
+
+### 5.2 无头调用与权限模式
+
+- 路由器默认命令：`doubao -C {workDir} -p {prompt} --model {model} --permission-mode always_allow --output-format json --effort {effort}`。
+- `--permission-mode always_allow`：允许文件读写与 Bash 执行且保留沙箱（不弹窗、不阻塞，免目录信任配置）。
+- 不要在自动派单中使用 `--dangerously-bypass-approvals-and-sandbox`：它会完全关闭沙箱与审批，风险更高；`always_allow` 已足够无人值守执行。
+- `--output-format json` 成功输出形如 `{"type":"result","subtype":"success","is_error":false,"session_id":"...","result":{"type":"text","content":"..."}}`；失败时（exit 2）输出 `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["..."],"error":{"code":"invalid_arguments"}}`。路由器已把 `"is_error":true` 与 `"subtype":"error_during_execution"` 纳入伪成功/错误拦截正则。
+
+### 5.3 真实模型 ID 与分模型 `--effort` 强校验
+
+- 使用 `doubao model list --json` 查询当前账号真实模型 ID 与每个模型严格允许的 `efforts` 列表；严禁凭直觉猜测模型 ID。
+- Doubao CLI 会对 `--effort` 做分模型强校验：传入模型不支持的档位会直接 exit=2 报错 `此模型不支持所选的推理强度。 可用强度：low, high, max。`（例如给 `person-glm-5-3-flash-261111` 传 `medium`）。
+- 默认定位包 `adapters.doubao.models` 已内置 8 个真实模型映射及各自 `supportedEfforts`：
+  - `qwen3.8-flash` → `person-qwen3-8-flash`（low/high/xhigh）
+  - `deepseek-flash-1017` → `person-deepseek-v4-1-flash-261017`（low/medium/high/xhigh/max）
+  - `minimax-m4` → `person-minimax-m4`（low/medium/high/xhigh/max）
+  - `step-5` → `person-step-5`（low/medium/high/xhigh/max）
+  - `qwen4-max` → `person-qwen4-max`（low/high/xhigh）
+  - `kimi-k3.1-pro` → `person-kimi-k3-1-pro-261111`（low/medium/high/xhigh/max）
+  - `glm-5.3-flash` → `person-glm-5-3-flash-261111`（low/high/max）
+  - `mimo-v2.6-pro` → `person-mimo-v2-6-pro`（low/medium/high）
+- **路由器自动夹紧**：`dispatch.js` 的 `clampEffortToSupported` 会在 `resolveTuning` 中按 `EFFORT_RANK` 选择不超过目标档位的最高受支持档位（全部高于目标时选最低档位），因此 `budget` 降档或候选覆写 `reasoningEffort: "medium"` 时给 `glm-5.3-flash` 会落到 `low`、给 `qwen3.8-flash` 会落到 `low`、给 `mimo-v2.6-pro` 传 `xhigh` 会落到 `high`；探活 `probeAdapterHeadless` 同样透传 `supportedEfforts` 自动夹紧。
+
+### 5.4 目录信任与原生参数兜底
+
+- Doubao CLI 的 `always_allow` 模式**不需要**目录信任配置，路由器不会为其写入任何信任文件。
+- Doubao CLI 不支持 `--max-turns`、`--disallowed-tools`、`--context-window`、`--attach`。兜底方案：
+  1. 依赖 Prompt 中的任务铁律（禁止越界修改、禁止 `git commit`/`git push`、失败 3 次停手）；
+  2. 需要防谎报时在项目 `.specs/router.config.json` 配置 `hooks.postVerify`；
+  3. 需要附件时不要选择 `doubao`（路由器带 `--attach` 派单时会因 `attachFlag` 为空自动过滤）。
+
+### 5.5 冷启动与探活超时
+
+- Doubao 冷启动首次准备运行时与沙箱可能需要 ~32s（热启动 ~12s）。路由器默认探活超时已从 25s 调整为 45s（`DEFAULT_PROBE_TIMEOUT_MS = 45000`），避免冷启动被误判为超时失败。
+
+## 6. Claude Code / OpenCode / Pi 无头接入与避坑清单（TUI 一键预设，已真机实测）
+
+三家均可在 `npm run tui` 的 Tab 1 按 `a` 一键选择预设并两阶段探活接入，核心无头参数对比如下：
+
+| 能力项 | Claude Code (`2.1.x`) | OpenCode (`v2.3.x`) | Pi (`1.8.x`) |
+| :--- | :--- | :--- | :--- |
+| 无头入口 | `claude -p ... "<prompt>"`（位置参数） | `opencode run ... "<prompt>"`（位置参数） | `pi -p ... "<prompt>"`（位置参数） |
+| 审批/自动执行参数 | `--permission-mode bypassPermissions` | `--auto` | `--approve`（`-a`，信任本项目文件） |
+| 模型参数 | `--model <alias\|id>`（如 `sonnet`/`opus`/`haiku`） | `--model <provider/model>` | `--model <provider/id>` |
+| 思考深度参数 | `--effort <low\|medium\|high\|xhigh\|max>` | 无独立 flag（预设 `effortFlag: ""`） | `--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max>` |
+| 附件参数 | 无 | `-f <file>`（路由器自动插 `--`） | `@<absPath>`（`attachFlag: "@"`，路由器自动插 `--`） |
+| 输出格式 | `--output-format json`（单 JSON） | `--format json`（NDJSON） | `--mode json`（NDJSON） |
+| 原生 `--max-turns` | 支持 | 不支持（Prompt 铁律兜底） | 不支持（Prompt 铁律兜底） |
+| 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 不支持（Prompt 铁律 + `postVerify`） | 仅支持工具名级 `--exclude-tools`（防 git 提交仍靠 Prompt + `postVerify`） |
+| 目录信任 | `-p` 自动跳过弹窗；内置 `~/.claude.json` 驱动 | 无需目录信任配置 | `--approve` 单次放行，无需信任文件 |
+
+### 6.1 Claude Code（实测 `2.1.252`）
+
+- 预设命令：`claude -p --model {model} --permission-mode bypassPermissions --max-turns {maxTurns} --disallowedTools "Bash(git commit:*),Bash(git push:*)" --output-format json --effort {effort} "<prompt>"`。
+- `-p` 为布尔开关，`prompt` 走位置参数（`positionalPrompt: true`），避免与可变长 `--disallowedTools <tools...>` 参数解析冲突。
+- 鉴权检查：`claude auth status`；模型不存在或无权限时以 `exit=1` 返回 `"is_error":true`、`api_error_status: 404` 及 stderr `[claude-code:unrecognized_model]`，已纳入探活 `WARN` 与冷却正则。
+
+### 6.2 OpenCode（实测 `v2.3.0`）
+
+- 预设命令：`opencode run --model {model} --auto --format json [-f <file> --] "<prompt>"`。
+- **无 `--reasoning-effort` / `--variant` 坑点**：OpenCode v2.3.0 传入这两个参数会直接报 `Unrecognized flag`；变体语法为内联 `provider/model#variant`，且遇模型不支持的变体会以 `exit=1` 报 `Variant unavailable`。因此默认预设将 `effortFlag` 置空 `""`，需要指定变体时直接写在模型 ID 中即可。
+- 使用 `opencode models` 查询可用模型（含开箱免费的 `opencode/deepseek-v4.1-flash-free` 等 `opencode/*-free` 模型，无需额外部署密钥）；使用 `opencode auth list` 检查已登录 Provider。
+- 失败时返回 `{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable: ..."}}`；成功时 NDJSON 含 `step_finish`（`reason: "stop"`）。
+
+### 6.3 Pi（实测 `1.8.0`）
+
+- 预设命令：`pi -p --mode json --model {model} --no-session --approve --thinking {effort} [-- @<absPath>] "<prompt>"`。
+- `--no-session` 保持无头调用无状态不污染会话列表；`--approve` 放行项目内文件；附件使用单 token 前缀 `@<absPath>`，路由器在 `attachFlag === "@"` 时自动渲染 `-- @<absPath> "<prompt>"`。
+- **关键坑点（`exit=0` 伪成功）**：上游 API 返回 400/401/429（例如 `model_not_supported`、`model_deprecated`）时，`pi` 仍以 **退出码 `0`** 结束，并在 NDJSON 的 `message_end` / `agent_end` 中写入 `"stopReason":"error"` 与 `"errorMessage"`。路由器已在 `dispatch.js`（`isPseudoSuccessError`）与 `cli-probe.js`（`isStructuredJsonSuccess`）中识别 `agent_end` / `message_end` 的 `stopReason`，确保正常 `"stop"` 判 `PASS`、`"error"` 判 `WARN`/触发回退，绝不误判成功。
+- 使用 `pi --list-models` 查看当前账号可用模型（如 `github-copilot-auto/auto`），使用 `pi auth check --provider <name>` 检查鉴权状态。
+
+## 7. Codex CLI 与 Antigravity CLI (`agy`) 无头接入与避坑清单
+
+### 7.1 Codex CLI（实测 `0.152.0`）
+
+- 预设无头命令：`codex exec --model {model} -C {workDir} --sandbox workspace-write -c approval_policy=never --skip-git-repo-check --ephemeral --json [-c model_reasoning_effort={effort}] [-i <file> --] "<prompt>"`。
+- **坑点 1（`--ask-for-approval` 不能放在 `exec` 之后）**：`codex exec --ask-for-approval never` 会以 `exit=2` 报 `unexpected argument '--ask-for-approval' found`（该参数仅属顶层 `codex` 而非 `codex exec`）；`codex exec` 应改用 `-c approval_policy=never` 声明式关闭审批。
+- **坑点 2（`effortTemplate` 未生效曾传出非法 `-c high`）**：`default.preset.json` 声明 `"effortFlag": "-c"`、`"effortTemplate": "model_reasoning_effort={effort}"`，`dispatch.js` 的 `buildAdapterCommand` 会对 `{effort}` 插值生成 `["-c", "model_reasoning_effort=medium"]`，避免直接传出无效的 `-c high`。
+- **坑点 3（非 Git 目录拒绝执行）**：缺少 `--skip-git-repo-check` 时，`codex exec` 在临时探活目录会拒绝运行；预设补齐 `-C {workDir}`、`--skip-git-repo-check`、`--ephemeral` 后可在非 Git 目录写文件并 `exit 0`。
+- **坑点 4（JSONL 事件识别）**：`codex exec --json` 成功输出 NDJSON 含 `{"type":"turn.completed","usage":{...}}`；失败（`exit 1`）含 `{"type":"error",...}` 与 `{"type":"turn.failed","error":{...}}`。路由器已在 `cli-probe.js`（`isStructuredJsonSuccess`）与 `dispatch.js`（`isPseudoSuccessError` / 冷却正则）中识别 `turn.completed` / `turn.failed`。
+- **图片附件**：`-i <file>`（`attachFlag: "-i"`），带附件且为位置参数提示时路由器自动补 `--` 再追加 prompt。
+- **目录信任**：内置 `~/.codex/config.toml` 无损 TOML 驱动，无需修改 `trust-manager.js`。
+
+### 7.2 Antigravity CLI（`agy`，实测 `1.6.4`）
+
+- 安装与路径：通过官方脚本安装后位于 Windows `%LOCALAPPDATA%\agy\bin\agy.exe`（原生 `.exe`，`resolveSpawnSpec` 直接无 shell 启动）；使用 `agy login --status` 检查登录状态（与 Antigravity App 共享统一 OAuth 登录态）。
+- 预设无头命令：`agy -p {prompt} --model {model} --dangerously-skip-permissions --output-format json [--effort {effort}]`（`positionalPrompt: false`，`attachFlag: ""`，`contextFlag: ""`）。
+- **关键坑点（`--model` 档位后缀与 `--effort` 冲突）**：`agy models` 列出的完整 slug 通常带有思考档位后缀（如 `gemini-4-hydrogen-medium`、`gemini-4-neon-high`、`claude-sonnet-5-5-high`），若同时传入不同的 `--effort` 值会直接以 `exit 1` 报错 `--model gemini-4-hydrogen-medium conflicts with --effort=high`。因此启用 `effortFlag: "--effort"` 时，模型映射应使用**不带档位后缀的基础模型名**（如 `gemini-4-hydrogen`、`gemini-4-neon`、`gemini-4-carbon`、`gemini-helium`、`claude-opus-5-5`、`claude-sonnet-5-5`），实测可与 `--effort low|medium|high|xhigh` 及 `budget` 降档无缝配合；若使用固定档位模型（如 `gemini-pro-orchestrator-neon`），请将 `effortFlag` 置空或配置对应 `supportedEfforts`。
+- **单 JSON 信封**：`--output-format json` 返回单个 JSON——成功为 `{"conversation_id":"...","status":"SUCCESS","response":"...","duration_seconds":...,"num_turns":1,"usage":{...}}`；失败（`exit 1`）为 `{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection ..."}`。路由器已识别 `status: "SUCCESS"|"ERROR"` 信封，并纳入 `WARN` 与额度正则。
+- **NDJSON 信封**：`--output-format stream-json` 末尾事件为 `{"event":"result","result":{"status":"SUCCESS",...}}`，同样可通过 `event === "result"` 判定成功/失败。
+- **声明式目录信任**：官方 `settings.json` 位于 `~/.gemini/antigravity-cli/settings.json`，字段 `"trustedWorkspaces": string[]`；适配器在 `trust` 中声明 `json-array` 驱动（`keyPath: ["trustedWorkspaces"]`、`pathStyle: "native"`），无缝复用 `trust-manager.js` 的自定义驱动机制，无需修改 `trust-manager.js`。
+- **实测要点**：`--dangerously-skip-permissions` 在新建临时目录中可直接读写文件（无需目录信任弹窗）并返回 `status: "SUCCESS"`；原生不支持 `--max-turns` 与 `--disallowed-tools`，由 Prompt 铁律与 `hooks.postVerify` 兜底。
+
+## 8. 接入其他自定义 CLI（`codex` / `gemini` 等）
 
 1. 运行 `npm run tui` 打开独立于 `skills/` 的零依赖配置台（0 额外 Skill Token）。
 2. 在平台页一键选择内置预设（`opencode` / `claude` / `codex` / `gemini` / 自定义）并保存到目标配置层（全局 `~/.agent-router.json` 或项目 `.specs/router.config.json`）。

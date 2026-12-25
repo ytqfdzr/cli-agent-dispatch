@@ -209,7 +209,7 @@ function createInitialState(options = {}) {
     trustLastResults: [],
     probeCache: {},
     modal: null,
-    probeTimeoutMs: options.probeTimeoutMs || 25000,
+    probeTimeoutMs: options.probeTimeoutMs || 45000,
     _probeTimer: null,
     _toastTimer: null,
     _resizeTimer: null,
@@ -441,11 +441,13 @@ function openAdapterForm(state, presetKey, existingAdapter, opts = {}) {
         bin: preset.bin,
         baseArgs: preset.baseArgs,
         effortFlag: preset.effortFlag,
+        effortTemplate: preset.effortTemplate,
         contextFlag: preset.contextFlag,
         attachFlag: preset.attachFlag,
         positionalPrompt: preset.positionalPrompt,
         quotaErrorRegex: preset.quotaErrorRegex,
         sampleModel: preset.sampleModel,
+        trust: preset.trust,
         models: {},
       };
   const adapterName = opts.isEdit
@@ -454,7 +456,9 @@ function openAdapterForm(state, presetKey, existingAdapter, opts = {}) {
       ? ""
       : presetKey;
   const baseArgs = Array.isArray(base.baseArgs)
-    ? base.baseArgs.join(" ")
+    ? base.baseArgs
+        .map((a) => (/[\s,]/.test(String(a)) ? JSON.stringify(String(a)) : String(a)))
+        .join(" ")
     : String(base.baseArgs || "");
   const fields = [
     makeField("name", tr(state, "form.field.platformKey"), adapterName),
@@ -489,6 +493,8 @@ function openAdapterForm(state, presetKey, existingAdapter, opts = {}) {
       presetKey,
       originalAdapter: opts.isEdit ? existingAdapter : null,
       sampleModel: base.sampleModel || "",
+      effortTemplate: base.effortTemplate,
+      trust: base.trust,
     },
   });
 }
@@ -505,6 +511,9 @@ function buildAdapterFromForm(modal) {
   const values = getFieldValues(modal);
   const meta = modal.meta || {};
   const existing = isPlainObject(meta.originalAdapter) ? meta.originalAdapter : {};
+  const preset = isPlainObject(ADAPTER_PRESETS[meta.presetKey])
+    ? ADAPTER_PRESETS[meta.presetKey]
+    : {};
   const adapter = {
     bin: String(values.bin || "").trim(),
     baseArgs: parseBaseArgsInput(values.baseArgs),
@@ -516,6 +525,16 @@ function buildAdapterFromForm(modal) {
     models: isPlainObject(existing.models) ? JSON.parse(JSON.stringify(existing.models)) : {},
   };
   if (existing.sampleModel) adapter.sampleModel = existing.sampleModel;
+  const effortTemplate = [existing.effortTemplate, preset.effortTemplate].find(
+    (value) => typeof value === "string" && value.trim().length > 0
+  );
+  if (effortTemplate) adapter.effortTemplate = effortTemplate;
+  const trustSource = isPlainObject(existing.trust)
+    ? existing.trust
+    : isPlainObject(preset.trust)
+      ? preset.trust
+      : null;
+  if (trustSource) adapter.trust = JSON.parse(JSON.stringify(trustSource));
   return {
     name: String(values.name || "").trim(),
     probeModel: String(values.probeModel || "").trim(),
@@ -956,7 +975,7 @@ function runProbe(state, modal) {
   }
   probeAdapterHeadless(modal.adapterName, modal.adapterObj, modal.probeModel, {
     modelCatalog: (state.mergedCfg && state.mergedCfg.models) || {},
-    timeoutMs: state.probeTimeoutMs || 25000,
+    timeoutMs: state.probeTimeoutMs || 45000,
     signal: modal.controller.signal,
   })
     .then((result) => {
@@ -2848,4 +2867,7 @@ module.exports = {
   main,
   HELP_TEXT,
   NON_TTY_MESSAGE,
+  parseBaseArgsInput,
+  openAdapterForm,
+  buildAdapterFromForm,
 };

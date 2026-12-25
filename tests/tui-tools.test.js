@@ -849,7 +849,7 @@ function makeMockAdapter(script, extra = {}) {
 }
 
 test("ADAPTER_PRESETS exposes required presets and fields", () => {
-  for (const key of ["opencode", "claude", "codex", "gemini", "custom"]) {
+  for (const key of ["opencode", "doubao", "claude", "codex", "gemini", "pi", "agy", "custom"]) {
     const preset = ADAPTER_PRESETS[key];
     assert.ok(preset, `preset ${key} exists`);
     for (const field of [
@@ -1173,6 +1173,114 @@ process.exit(0);
   }
 );
 
+test(
+  "T13 probeAdapterHeadless clamps supportedEfforts and passes Doubao JSON result",
+  { timeout: 15000 },
+  async () => {
+    const dir = makeTempDir("tui-probe-doubao-pass-");
+    const script = writeMockScript(
+      dir,
+      "doubao-pass.js",
+      `
+const args = process.argv.slice(2);
+const eIdx = args.indexOf("--effort");
+const effort = eIdx >= 0 ? args[eIdx + 1] : "";
+if (effort !== "low") {
+  console.log(JSON.stringify({
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: ["此模型不支持所选的推理强度。 可用强度：low, high, max。"],
+    error: { code: "invalid_arguments" }
+  }));
+  process.exit(2);
+}
+console.log(JSON.stringify({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result: { type: "text", content: "OK" }
+}));
+process.exit(0);
+`
+    );
+    try {
+      const adapter = makeMockAdapter(script, {
+        effortFlag: "--effort",
+        quotaErrorRegex: ADAPTER_PRESETS.doubao.quotaErrorRegex,
+        models: {
+          "glm-5.3-flash": {
+            id: "person-glm-5-3-flash-261111",
+            supportedEfforts: ["low", "high", "max"],
+          },
+        },
+      });
+      const result = await probeAdapterHeadless("doubao", adapter, "glm-5.3-flash", {
+        timeoutMs: 5000,
+        modelCatalog: {
+          "glm-5.3-flash": { tier: "low", reasoningEffort: "medium", contextWindow: "200k" },
+        },
+      });
+      assert.equal(result.status, "PASS");
+      assert.equal(result.exitCode, 0);
+      assert.equal(result.resolvedModel, "person-glm-5-3-flash-261111");
+      assert.ok(result.commandPreview.includes("--effort low"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "T13 probeAdapterHeadless returns WARN for Doubao auth_unavailable and is_error pseudo-success",
+  { timeout: 15000 },
+  async () => {
+    const dir = makeTempDir("tui-probe-doubao-warn-");
+    const authScript = writeMockScript(
+      dir,
+      "doubao-auth.js",
+      `
+console.error("auth_unavailable: 无法连接身份验证服务，请运行 \`doubao login\` 后重试。");
+process.exit(3);
+`
+    );
+    const errJsonScript = writeMockScript(
+      dir,
+      "doubao-errjson.js",
+      `
+console.log(JSON.stringify({
+  type: "result",
+  subtype: "error_during_execution",
+  is_error: true,
+  errors: ["不支持此模型"]
+}));
+process.exit(0);
+`
+    );
+    try {
+      const authRes = await probeAdapterHeadless(
+        "doubao",
+        makeMockAdapter(authScript, { quotaErrorRegex: ADAPTER_PRESETS.doubao.quotaErrorRegex }),
+        "person-deepseek-v4-1-flash-261017",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(authRes.status, "WARN");
+      assert.equal(authRes.exitCode, 3);
+
+      const errJsonRes = await probeAdapterHeadless(
+        "doubao",
+        makeMockAdapter(errJsonScript, { quotaErrorRegex: ADAPTER_PRESETS.doubao.quotaErrorRegex }),
+        "bad-model",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(errJsonRes.status, "WARN");
+      assert.equal(errJsonRes.exitCode, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
 test("probeAdapterHeadless returns FAIL at presence stage for a missing binary", async () => {
   const missingBin = `definitely-missing-cli-${process.pid}-${Date.now()}`;
   const adapter = {
@@ -1224,6 +1332,7 @@ const {
   refreshState,
   handleKeypress,
   HELP_TEXT,
+  parseBaseArgsInput,
 } = require("../tools/tui.js");
 
 test("displayWidth/truncateWidth/padRightWidth align CJK, fullwidth and ANSI strings", () => {
@@ -1495,9 +1604,10 @@ test("Tab1 add platform opens vertical preset list with up/down selection, no le
     const small = countModalDataRows(40, 10);
     assert.equal(small.dataRows, 3);
 
-    // Tall 120x30 expands adaptively beyond 7 rows to fit all 8 presets.
+    // Tall 120x30 expands adaptively beyond 7 rows (capped by modal height).
     const tall = countModalDataRows(120, 30);
-    assert.equal(tall.dataRows, presetKeys.length);
+    assert.ok(tall.dataRows > std.dataRows);
+    assert.equal(tall.dataRows, Math.min(presetKeys.length, 9));
 
     // Enter confirms selected preset (index 1 -> codebuddy) and opens adapter-add form.
     handleKeypress(state, "\r", { name: "return" });
@@ -1590,18 +1700,20 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
       "codebuddy",
       "qoder",
       "codearts",
+      "doubao",
       "codex",
     ]);
 
     state.selAdapter = 1;
     handleKeypress(state, "p", { name: "p" });
     let raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
     assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
       "qoder",
       "codebuddy",
       "codearts",
+      "doubao",
       "codex",
     ]);
     let preview = buildLanePreview("main", state.mergedCfg, {});
@@ -1610,12 +1722,12 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     // j moves selected platform up; k moves it down.
     handleKeypress(state, "j", { name: "j" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
 
     handleKeypress(state, "k", { name: "k" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 1);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[1], "qoder");
     preview = buildLanePreview("main", state.mergedCfg, {});
@@ -1623,13 +1735,13 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
 
     handleKeypress(state, "J", { name: "J" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[0], "qoder");
 
     handleKeypress(state, "K", { name: "K" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 1);
 
     handleKeypress(state, "R", { name: "R" });
@@ -1639,6 +1751,7 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
       "codebuddy",
       "qoder",
       "codearts",
+      "doubao",
       "codex",
     ]);
     preview = buildLanePreview("main", state.mergedCfg, {});
@@ -2372,19 +2485,24 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       false,
       "single-platform Qoder candidate must not be expanded in the preview"
     );
-    assert.equal(
-      previewPart.includes("deepseek-flash-1017"),
-      false,
-      "single-platform normal model repeated in preview"
+    const mainWideOut = stripAnsi(
+      renderScreen(state, 160, 45, {
+        lang: "zh",
+        theme: "mono",
+        glyphs: "unicode",
+      })
     );
-    assert.equal(
-      previewPart.includes("DeepSeek-V4.1-Flash-1017"),
-      false,
-      "single-platform resolved model repeated in preview"
+    const mainWidePreview = mainWideOut
+      .split("\n")
+      .slice(mainWideOut.split("\n").findIndex((l) => l.includes("Preview")))
+      .join("\n");
+    assert.ok(
+      mainWidePreview.includes("deepseek-flash-1017 (+1): ① codearts:huaweicloud-maas/deepseek-v4.1-flash-1017 → ② doubao:person-deepseek-v4-1-flash-261017"),
+      `main deepseek-flash-1017 multi-platform expansion missing: ${mainWidePreview}`
     );
 
-    // scout lane: all single-platform and healthy -> no-special hint in zh/en
-    state.selLane = laneIdx("scout");
+    // apex lane: all single-platform and healthy -> no-special hint in zh/en
+    state.selLane = laneIdx("apex");
     for (const lang of ["zh", "en"]) {
       const out = stripAnsi(
         renderScreen(state, 120, 30, {
@@ -2404,11 +2522,11 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
             ? "无多平台展开或异常项（均按上方单平台顺位执行）"
             : "No multi-platform or filtered items (runs in candidate order)"
         ),
-        `${lang}: scout preview no-special hint missing`
+        `${lang}: apex preview no-special hint missing`
       );
     }
 
-    // multimodal lane: full mimo-v2.6-pro expansion across qoder and codebuddy
+    // multimodal lane: full mimo-v2.6-pro expansion across qoder, codebuddy and doubao
     state.selLane = laneIdx("multimodal");
     const mmOut = stripAnsi(
       renderScreen(state, 120, 30, {
@@ -2421,7 +2539,9 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
     assert.ok(mmPreviewIdx >= 0, "multimodal preview separator missing");
     const mmPreview = mmOut.split("\n").slice(mmPreviewIdx).join("\n");
     assert.ok(
-      mmPreview.includes("mimo-v2.6-pro (+1): ① qoder:MiMo-V2.6-Pro → ② codebuddy:mimo-v2.6-pro"),
+      mmPreview.includes(
+        "mimo-v2.6-pro (+2): ① qoder:MiMo-V2.6-Pro → ② codebuddy:mimo-v2.6-pro → ③ doubao:person-mimo-v2-6-pro"
+      ),
       `multimodal expansion missing: ${mmPreview}`
     );
   } finally {
@@ -2505,3 +2625,232 @@ test("Tab3 import preset defaults to bundled preset with copyToLocal enabled out
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test(
+  "T14 probeAdapterHeadless recognizes Pi NDJSON success with quota text and rejects Pi/Claude/OpenCode errors",
+  { timeout: 20000 },
+  async () => {
+    const dir = makeTempDir("tui-probe-t14-");
+    const piPassScript = writeMockScript(
+      dir,
+      "pi-pass.js",
+      `
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: "quota usage info OK" } }));
+console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", content: "quota usage info OK" }] }));
+process.exit(0);
+`
+    );
+    const piErrorScript = writeMockScript(
+      dir,
+      "pi-error.js",
+      `
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "model_not_supported" } }));
+console.log(JSON.stringify({ type: "agent_end", messages: [{ role: "assistant", stopReason: "error", errorMessage: "model_not_supported" }] }));
+process.exit(0);
+`
+    );
+    const claudeErrorScript = writeMockScript(
+      dir,
+      "claude-error.js",
+      `
+console.error("[claude-code:unrecognized_model] There's an issue with the selected model");
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: true, api_error_status: 404, result: "There's an issue with the selected model" }));
+process.exit(1);
+`
+    );
+    const opencodeErrorScript = writeMockScript(
+      dir,
+      "opencode-error.js",
+      `
+console.log(JSON.stringify({ type: "error", error: { type: "provider.no-route", message: "Model unavailable: demo" } }));
+process.exit(1);
+`
+    );
+    try {
+      const piPass = await probeAdapterHeadless(
+        "pi",
+        makeMockAdapter(piPassScript, {
+          quotaErrorRegex: ADAPTER_PRESETS.pi.quotaErrorRegex,
+        }),
+        "github-copilot-auto/auto",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(piPass.status, "PASS");
+      assert.equal(piPass.exitCode, 0);
+
+      const piError = await probeAdapterHeadless(
+        "pi",
+        makeMockAdapter(piErrorScript, {
+          quotaErrorRegex: ADAPTER_PRESETS.pi.quotaErrorRegex,
+        }),
+        "github-copilot-auto/auto",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(piError.status, "WARN");
+      assert.equal(piError.exitCode, 0);
+
+      const claudeError = await probeAdapterHeadless(
+        "claude",
+        makeMockAdapter(claudeErrorScript, {
+          quotaErrorRegex: ADAPTER_PRESETS.claude.quotaErrorRegex,
+        }),
+        "sonnet",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(claudeError.status, "WARN");
+      assert.equal(claudeError.exitCode, 1);
+
+      const opencodeError = await probeAdapterHeadless(
+        "opencode",
+        makeMockAdapter(opencodeErrorScript, {
+          quotaErrorRegex: ADAPTER_PRESETS.opencode.quotaErrorRegex,
+        }),
+        "opencode/deepseek-v4.1-flash-free",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(opencodeError.status, "WARN");
+      assert.equal(opencodeError.exitCode, 1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
+test("T14 TUI openAdapterForm claude preset round-trips disallowedTools arg with spaces and comma", () => {
+  const workDir = makeTempDir("tui-t14-form-work-");
+  const homeDir = makeTempDir("tui-t14-form-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    const state = createInitialState({ workDir, homeDir, cooldownFile });
+    state.activeTab = "platforms";
+    state.subView = null;
+    handleKeypress(state, "a", { name: "a" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "adapter-preset");
+    const claudeIdx = state.modal.items.findIndex((it) => it.key === "claude");
+    assert.ok(claudeIdx >= 0);
+    state.modal.focusIndex = claudeIdx;
+    handleKeypress(state, "\r", { name: "return" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.purpose, "adapter-add");
+    assert.equal(state.modal.fields.find((f) => f.key === "name").value, "claude");
+    const baseArgsText = state.modal.fields.find((f) => f.key === "baseArgs").value;
+    const roundTripped = parseBaseArgsInput(baseArgsText);
+    assert.deepEqual(roundTripped, ADAPTER_PRESETS.claude.baseArgs);
+    assert.ok(roundTripped.includes("Bash(git commit:*),Bash(git push:*)"));
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test(
+  "T15 codex/agy probe recognizes JSONL/envelope results and TUI form retains effortTemplate/trust",
+  { timeout: 20000 },
+  async () => {
+    const trustManager = require("../tools/lib/trust-manager.js");
+    const tui = require("../tools/tui.js");
+    const dir = makeTempDir("tui-t15-");
+
+    const codexOk = writeMockScript(
+      dir,
+      "codex-ok.js",
+      `
+console.log(JSON.stringify({ type: "text", text: "quota info OK" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1 } }));
+process.exit(0);
+`
+    );
+    const codexFail = writeMockScript(
+      dir,
+      "codex-fail.js",
+      `
+console.log(JSON.stringify({ type: "turn.failed", error: { message: "boom" } }));
+process.exit(1);
+`
+    );
+    const agyOk = writeMockScript(
+      dir,
+      "agy-ok.js",
+      `
+console.log(JSON.stringify({ conversation_id: "c1", status: "SUCCESS", response: "quota info OK" }));
+process.exit(0);
+`
+    );
+    const agyFail = writeMockScript(
+      dir,
+      "agy-fail.js",
+      `
+console.log(JSON.stringify({ conversation_id: "", status: "ERROR", response: "", error: "invalid model selection" }));
+process.exit(1);
+`
+    );
+
+    try {
+      // ① Codex JSONL
+      const codexPass = await probeAdapterHeadless(
+        "codex",
+        makeMockAdapter(codexOk, { quotaErrorRegex: ADAPTER_PRESETS.codex.quotaErrorRegex }),
+        "gpt-x",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(codexPass.status, "PASS");
+      const codexWarn = await probeAdapterHeadless(
+        "codex",
+        makeMockAdapter(codexFail, { quotaErrorRegex: ADAPTER_PRESETS.codex.quotaErrorRegex }),
+        "gpt-x",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(codexWarn.status, "WARN");
+      assert.equal(codexWarn.exitCode, 1);
+
+      // ② AGY JSON envelope
+      const agyPass = await probeAdapterHeadless(
+        "agy",
+        makeMockAdapter(agyOk, { quotaErrorRegex: ADAPTER_PRESETS.agy.quotaErrorRegex }),
+        "gemini-x",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(agyPass.status, "PASS");
+      const agyWarn = await probeAdapterHeadless(
+        "agy",
+        makeMockAdapter(agyFail, { quotaErrorRegex: ADAPTER_PRESETS.agy.quotaErrorRegex }),
+        "gemini-x",
+        { timeoutMs: 5000 }
+      );
+      assert.equal(agyWarn.status, "WARN");
+      assert.equal(agyWarn.exitCode, 1);
+
+      // ③ TUI form retention
+      const workDir = path.join(dir, "work");
+      const homeDir = path.join(dir, "home");
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      const state = tui.createInitialState({
+        workDir,
+        homeDir,
+        cooldownFile: path.join(workDir, "cd.json"),
+      });
+
+      tui.openAdapterForm(state, "codex", null, { isEdit: false });
+      const codexBuilt = tui.buildAdapterFromForm(state.modal);
+      assert.equal(codexBuilt.adapter.effortTemplate, "model_reasoning_effort={effort}");
+
+      tui.openAdapterForm(state, "agy", null, { isEdit: false });
+      const agyBuilt = tui.buildAdapterFromForm(state.modal);
+      assert.deepEqual(agyBuilt.adapter.trust, ADAPTER_PRESETS.agy.trust);
+      const entries = trustManager.buildTrustEntries(
+        { adapters: { agy: { bin: "agy", trust: agyBuilt.adapter.trust } } },
+        workDir,
+        homeDir
+      );
+      const agyEntry = entries.find((entry) => entry.id === "agy");
+      assert.ok(
+        agyEntry && agyEntry.supported,
+        "agy trust recognized as a supported json-array entry"
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

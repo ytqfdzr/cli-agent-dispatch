@@ -655,7 +655,7 @@ function setAdapterModelMap(
     normalized = mappingValue;
   } else if (isPlainObject(mappingValue)) {
     normalized = {};
-    for (const field of ["id", "tier", "reasoningEffort", "contextWindow"]) {
+    for (const field of ["id", "tier", "reasoningEffort", "contextWindow", "supportedEfforts"]) {
       if (mappingValue[field] !== undefined) {
         normalized[field] = cloneValue(mappingValue[field]);
       }

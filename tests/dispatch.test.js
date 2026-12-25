@@ -17,6 +17,7 @@ const {
   resolveEffectivePlatformPriority,
   expandLaneCandidates,
   getCooldownExpiry,
+  clampEffortToSupported,
   loadCooldowns,
   saveCooldown,
   selectCandidates,
@@ -74,7 +75,7 @@ test("framework config default is a clean pure-framework skeleton", () => {
   assert.equal(frameworkCfg.meta, undefined);
 });
 
-test("default config defines the 8 core lanes, 4 adapters, and 6 profiles", () => {
+test("default config defines the 8 core lanes, 5 adapters, and 7 profiles", () => {
   assert.deepEqual(Object.keys(defaultCfg.lanes), [
     "scout",
     "main",
@@ -85,16 +86,29 @@ test("default config defines the 8 core lanes, 4 adapters, and 6 profiles", () =
     "multimodal",
     "apex",
   ]);
-  assert.deepEqual(Object.keys(defaultCfg.adapters), ["codebuddy", "qoder", "codearts", "codex"]);
+  assert.deepEqual(Object.keys(defaultCfg.adapters), [
+    "codebuddy",
+    "qoder",
+    "codearts",
+    "doubao",
+    "codex",
+  ]);
   assert.deepEqual(Object.keys(defaultCfg.profiles), [
     "quality",
     "budget",
     "drain-codebuddy",
     "drain-qoder",
     "drain-codearts",
+    "drain-doubao",
     "drain-codex",
   ]);
-  assert.deepEqual(defaultCfg.defaultCliPriority, ["codebuddy", "qoder", "codearts", "codex"]);
+  assert.deepEqual(defaultCfg.defaultCliPriority, [
+    "codebuddy",
+    "qoder",
+    "codearts",
+    "doubao",
+    "codex",
+  ]);
   assert.equal(defaultCfg.timeoutMinutes, 30);
   assert.equal(Object.keys(defaultCfg.models).length, 15);
   for (const [name, model] of Object.entries(defaultCfg.models)) {
@@ -885,7 +899,7 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
   );
   assert.deepEqual(
     queue.map((c) => c.cli),
-    ["qoder", "qoder", "codebuddy", "codearts"]
+    ["qoder", "qoder", "codebuddy", "codearts", "doubao"]
   );
   assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.deepEqual(
@@ -926,6 +940,7 @@ test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cf
     "codebuddy",
     "qoder",
     "codearts",
+    "doubao",
     "codex",
   ]);
   assert.deepEqual(resolveEffectivePlatformPriority(cfg, cfg.profiles.quality, {}), [
@@ -976,7 +991,7 @@ test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
     {}
   );
   assert.ok(queue.every((c) => c.tier === "free" || c.tier === "low"));
-  assert.deepEqual(queue.map((c) => c.cli), ["qoder", "codebuddy", "codearts"]);
+  assert.deepEqual(queue.map((c) => c.cli), ["qoder", "codebuddy", "codearts", "doubao"]);
   assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.ok(queue.every((c) => c.logicalModel !== "minimax-m4"));
 });
@@ -1008,4 +1023,439 @@ test("printLanes prints Global CLI Priority and prioritized chains when cfg.cliP
   assert.ok(qd >= 0 && cb > qd);
   const plainOut = captureLogs(() => printLanes(defaultCfg, ["framework", "preset"]));
   assert.equal(plainOut.includes("Global CLI Priority:"), false);
+});
+
+test("T13 clampEffortToSupported clamps unsupported efforts for Doubao models and budget downgrade", () => {
+  assert.equal(clampEffortToSupported("medium", ["low", "high", "max"]), "low");
+  assert.equal(clampEffortToSupported("medium", ["low", "high", "xhigh"]), "low");
+  assert.equal(clampEffortToSupported("xhigh", ["low", "medium", "high"]), "high");
+  assert.equal(clampEffortToSupported("none", ["low", "high"]), "low");
+  assert.equal(clampEffortToSupported("high", ["low", "high", "max"]), "high");
+  assert.equal(clampEffortToSupported("high", undefined), "high");
+
+  // glm-5.3-flash (catalog medium) -> low on doubao
+  const flashExpanded = expandLaneCandidates(defaultCfg.lanes["flash-video"], defaultCfg);
+  const doubaoGlm = flashExpanded.find(
+    (c) => c.cli === "doubao" && c.logicalModel === "glm-5.3-flash"
+  );
+  assert.ok(doubaoGlm);
+  assert.equal(doubaoGlm.model, "person-glm-5-3-flash-261111");
+  assert.equal(resolveTuning(doubaoGlm, defaultCfg.profiles.quality, {}).effort, "low");
+
+  // qwen3.8-flash in flash-video (override medium) -> low on doubao
+  const doubaoQwen = flashExpanded.find(
+    (c) => c.cli === "doubao" && c.logicalModel === "qwen3.8-flash"
+  );
+  assert.ok(doubaoQwen);
+  assert.equal(resolveTuning(doubaoQwen, defaultCfg.profiles.quality, {}).effort, "low");
+
+  // qwen4-max under budget downgrade (high -> medium -> low) on doubao
+  const qwen4Resolved = resolveAdapterModel(
+    "qwen4-max",
+    defaultCfg.adapters.doubao,
+    defaultCfg.models
+  );
+  assert.equal(
+    resolveTuning(
+      { cli: "doubao", ...qwen4Resolved },
+      defaultCfg.profiles.budget,
+      {}
+    ).effort,
+    "low"
+  );
+
+  // mimo-v2.6-pro with --effort xhigh -> high on doubao
+  const multiExpanded = expandLaneCandidates(defaultCfg.lanes.multimodal, defaultCfg);
+  const doubaoMimo = multiExpanded.find((c) => c.cli === "doubao");
+  assert.ok(doubaoMimo);
+  assert.equal(
+    resolveTuning(doubaoMimo, defaultCfg.profiles.quality, { effortOverride: "xhigh" }).effort,
+    "high"
+  );
+});
+
+test("T13 buildAdapterCommand, drain-doubao, attachments filter, and pseudo-success for Doubao CLI", () => {
+  const { queue: doubaoMain } = selectCandidates(
+    defaultCfg.lanes.main,
+    defaultCfg,
+    { profile: "drain-doubao", attachments: [] },
+    {}
+  );
+  assert.equal(doubaoMain[0].cli, "doubao");
+  assert.equal(doubaoMain[0].model, "person-deepseek-v4-1-flash-261017");
+
+  const cmd = buildAdapterCommand(
+    doubaoMain[0],
+    defaultCfg.adapters.doubao,
+    { prompt: "RUN_DOUBAO", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: [] },
+    defaultCfg.profiles["drain-doubao"]
+  );
+  assert.equal(cmd.cmd, "doubao");
+  assert.deepEqual(cmd.args, [
+    "-C",
+    "/repo/wt",
+    "-p",
+    "RUN_DOUBAO",
+    "--model",
+    "person-deepseek-v4-1-flash-261017",
+    "--permission-mode",
+    "always_allow",
+    "--output-format",
+    "json",
+    "--effort",
+    "high",
+  ]);
+
+  // Attachments filter excludes doubao (attachFlag is empty)
+  const { queue: attachQueue } = selectCandidates(
+    defaultCfg.lanes["flash-video"],
+    defaultCfg,
+    { profile: "drain-doubao", attachments: ["./clip.mp4"] },
+    {}
+  );
+  assert.equal(attachQueue.some((c) => c.cli === "doubao"), false);
+
+  // Pseudo-success catches Doubao JSON is_error:true and auth_unavailable
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["bad"]}',
+        stderr: "",
+      },
+      presetCfg.adapters.doubao,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: "auth_unavailable: 无法连接身份验证服务，请运行 `doubao login` 后重试。",
+        stderr: "",
+      },
+      presetCfg.adapters.doubao,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: '{"type":"result","subtype":"success","is_error":false,"result":{"type":"text","content":"OK"}}',
+        stderr: "",
+      },
+      presetCfg.adapters.doubao,
+      true
+    ),
+    false
+  );
+});
+
+test("T14 buildAdapterCommand supports Pi @ attachments, OpenCode -f attachments and Claude headless args", () => {
+  const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+  const profile = { downgradeEffort: false, capContext: "" };
+  const absA = path.resolve("./a.md");
+  const absB = path.resolve("./b.txt");
+
+  const piCandidate = {
+    cli: "pi",
+    model: "github-copilot-auto/auto",
+    tier: "low",
+    reasoningEffort: "medium",
+  };
+  const piWithAttach = buildAdapterCommand(
+    piCandidate,
+    ADAPTER_PRESETS.pi,
+    { prompt: "PI_PROMPT", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: ["./a.md", "./b.txt"] },
+    profile
+  );
+  assert.equal(piWithAttach.cmd, "pi");
+  assert.deepEqual(piWithAttach.args, [
+    "-p",
+    "--mode",
+    "json",
+    "--model",
+    "github-copilot-auto/auto",
+    "--no-session",
+    "--approve",
+    "--thinking",
+    "medium",
+    "--",
+    "@" + absA,
+    "@" + absB,
+    "PI_PROMPT",
+  ]);
+  const piNoAttach = buildAdapterCommand(
+    piCandidate,
+    ADAPTER_PRESETS.pi,
+    { prompt: "PI_PROMPT", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: [] },
+    profile
+  );
+  assert.deepEqual(piNoAttach.args, [
+    "-p",
+    "--mode",
+    "json",
+    "--model",
+    "github-copilot-auto/auto",
+    "--no-session",
+    "--approve",
+    "--thinking",
+    "medium",
+    "PI_PROMPT",
+  ]);
+  assert.equal(piNoAttach.args.includes("--"), false);
+
+  const opencodeCandidate = {
+    cli: "opencode",
+    model: "opencode/deepseek-v4.1-flash-free",
+    tier: "free",
+    reasoningEffort: "high",
+  };
+  const opencodeCmd = buildAdapterCommand(
+    opencodeCandidate,
+    ADAPTER_PRESETS.opencode,
+    { prompt: "OC_PROMPT", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: ["./a.md"] },
+    profile
+  );
+  assert.equal(opencodeCmd.cmd, "opencode");
+  assert.deepEqual(opencodeCmd.args, [
+    "run",
+    "--model",
+    "opencode/deepseek-v4.1-flash-free",
+    "--auto",
+    "--format",
+    "json",
+    "-f",
+    absA,
+    "--",
+    "OC_PROMPT",
+  ]);
+  assert.equal(ADAPTER_PRESETS.opencode.effortFlag, "");
+  assert.equal(opencodeCmd.args.includes("--effort"), false);
+
+  const claudeCandidate = {
+    cli: "claude",
+    model: "sonnet",
+    tier: "mid",
+    reasoningEffort: "medium",
+  };
+  const claudeCmd = buildAdapterCommand(
+    claudeCandidate,
+    ADAPTER_PRESETS.claude,
+    { prompt: "CLAUDE_PROMPT", workDir: "/repo/wt", maxTurns: 30 },
+    { attachments: [] },
+    profile
+  );
+  assert.equal(claudeCmd.cmd, "claude");
+  assert.deepEqual(claudeCmd.args, [
+    "-p",
+    "--model",
+    "sonnet",
+    "--permission-mode",
+    "bypassPermissions",
+    "--max-turns",
+    "30",
+    "--disallowedTools",
+    "Bash(git commit:*),Bash(git push:*)",
+    "--output-format",
+    "json",
+    "--effort",
+    "medium",
+    "CLAUDE_PROMPT",
+  ]);
+});
+
+test("T14 isPseudoSuccessError catches Pi stopReason error, Claude is_error and OpenCode error event", () => {
+  const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: JSON.stringify({
+          type: "message_end",
+          message: { stopReason: "error", errorMessage: "model_not_supported" },
+        }),
+        stderr: "",
+      },
+      ADAPTER_PRESETS.pi,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout:
+          JSON.stringify({ type: "message_end", message: { stopReason: "stop" } }) +
+          "\n" +
+          JSON.stringify({ type: "agent_end", messages: [{ stopReason: "stop" }] }),
+        stderr: "",
+      },
+      ADAPTER_PRESETS.pi,
+      true
+    ),
+    false
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout:
+          '{"type":"result","subtype":"success","is_error":true,"api_error_status":404,"result":"There\'s an issue with the selected model"}',
+        stderr: "[claude-code:unrecognized_model]",
+      },
+      ADAPTER_PRESETS.claude,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout:
+          '{"type":"error","error":{"type":"provider.no-route","message":"Model unavailable"}}',
+        stderr: "",
+      },
+      ADAPTER_PRESETS.opencode,
+      true
+    ),
+    true
+  );
+});
+
+test("T15 buildAdapterCommand interpolates codex effortTemplate/attachments and agy headless args", () => {
+  const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+  const profile = { downgradeEffort: false, capContext: "" };
+  const vars = { prompt: "RUN_SPEC", workDir: "/repo/wt", maxTurns: 30 };
+
+  // ① codex: effortTemplate -> ["-c", "model_reasoning_effort=medium"]
+  const codexCandidate = {
+    cli: "codex",
+    model: "gpt-6.3-astra",
+    tier: "high",
+    reasoningEffort: "medium",
+  };
+  const codexRes = buildAdapterCommand(
+    codexCandidate,
+    ADAPTER_PRESETS.codex,
+    vars,
+    { attachments: [] },
+    profile
+  );
+  assert.equal(codexRes.cmd, "codex");
+  const tmplIdx = codexRes.args.indexOf("model_reasoning_effort=medium");
+  assert.ok(tmplIdx >= 1, "effortTemplate value present");
+  assert.equal(codexRes.args[tmplIdx - 1], "-c");
+  assert.equal(codexRes.args.includes("high"), false, "must not emit raw -c high");
+  for (const token of ["exec", "-C", "/repo/wt", "--skip-git-repo-check", "--ephemeral", "--json"]) {
+    assert.ok(codexRes.args.includes(token), `codex args include ${token}`);
+  }
+
+  // codex with -i attachment inserts -- before positional prompt
+  const absShot = path.resolve("./shot.png");
+  const codexAttach = buildAdapterCommand(
+    codexCandidate,
+    ADAPTER_PRESETS.codex,
+    vars,
+    { attachments: ["./shot.png"] },
+    profile
+  );
+  const attachIdx = codexAttach.args.indexOf("-i");
+  assert.ok(attachIdx >= 0 && codexAttach.args[attachIdx + 1] === absShot);
+  const dashIdx = codexAttach.args.lastIndexOf("--");
+  assert.ok(dashIdx >= 0 && dashIdx > attachIdx);
+  assert.equal(codexAttach.args[dashIdx + 1], vars.prompt);
+
+  // adapter without effortTemplate is unaffected (raw effort passed through)
+  const plainRes = buildAdapterCommand(
+    { cli: "plain", model: "m", tier: "low", reasoningEffort: "medium" },
+    { bin: "plain", baseArgs: [], effortFlag: "--effort", contextFlag: "", attachFlag: "", positionalPrompt: false },
+    vars,
+    { attachments: [] },
+    profile
+  );
+  assert.deepEqual(plainRes.args, ["--effort", "medium"]);
+
+  // ② agy: -p, --model, --dangerously-skip-permissions, --output-format json, --effort
+  const agyCandidate = {
+    cli: "agy",
+    model: "gemini-4-hydrogen",
+    tier: "mid",
+    reasoningEffort: "high",
+  };
+  const agyRes = buildAdapterCommand(
+    agyCandidate,
+    ADAPTER_PRESETS.agy,
+    { prompt: "RUN_AGY", workDir: "/repo/wt", maxTurns: 15 },
+    { attachments: [] },
+    profile
+  );
+  assert.equal(agyRes.cmd, "agy");
+  assert.equal(agyRes.args[0], "-p");
+  assert.equal(agyRes.args[1], "RUN_AGY");
+  const agyModelIdx = agyRes.args.indexOf("--model");
+  assert.ok(agyModelIdx >= 0 && agyRes.args[agyModelIdx + 1] === "gemini-4-hydrogen");
+  assert.ok(agyRes.args.includes("--dangerously-skip-permissions"));
+  const ofIdx = agyRes.args.indexOf("--output-format");
+  assert.ok(ofIdx >= 0 && agyRes.args[ofIdx + 1] === "json");
+  const agyEffortIdx = agyRes.args.indexOf("--effort");
+  assert.ok(agyEffortIdx >= 0 && agyRes.args[agyEffortIdx + 1] === "high");
+  assert.equal(agyRes.args.includes("RUN_SPEC"), false);
+});
+
+test("T15 isPseudoSuccessError detects codex turn.failed and agy ERROR/authentication required", () => {
+  const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: '{"type":"turn.failed","error":{"message":"boom"}}',
+        stderr: "",
+      },
+      ADAPTER_PRESETS.codex,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: '{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection"}',
+        stderr: "",
+      },
+      ADAPTER_PRESETS.agy,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      { status: 0, stdout: "authentication required", stderr: "" },
+      ADAPTER_PRESETS.agy,
+      true
+    ),
+    true
+  );
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout: '{"conversation_id":"c1","status":"SUCCESS","response":"done"}',
+        stderr: "",
+      },
+      ADAPTER_PRESETS.agy,
+      true
+    ),
+    false
+  );
 });
