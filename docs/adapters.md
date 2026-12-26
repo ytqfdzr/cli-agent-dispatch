@@ -1,8 +1,8 @@
 # 各 CLI 适配器无头调用与避坑手册
 
-本文面向人类用户，记录 `multi-cli-agent-router` 内置四家 CLI（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI）与自定义 CLI 的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
+本文面向人类用户，记录 `multi-cli-agent-router` 内置 CLI（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI）与 TUI 一键预设 CLI（Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI）的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
 
-## 1. 四家内置 CLI 能力与无头参数对比
+## 1. 核心内置 CLI 能力与无头参数对比
 
 | 能力项 | CodeBuddy | Qoder | Huawei CodeArts | Doubao CLI |
 | :--- | :--- | :--- | :--- | :--- |
@@ -15,6 +15,12 @@
 | 原生 `--max-turns` | 支持 | 支持 | 不支持（需 Prompt 铁律兜底） | 不支持（需 Prompt 铁律兜底） |
 | 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 支持 `--disallowed-tools` | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） |
 | 工作目录参数 | 由进程 `cwd` 决定 | `-w <workDir>` | 由进程 `cwd` 决定 | `-C <workDir>` |
+
+### 1.1 CommandCode CLI 总览对比
+
+| 平台 | 无头入口 | 自动执行 | 模型 / 思考参数 | 输出格式 | 工作目录与信任 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **CommandCode CLI** (`commandcode`，实测 `1.100.3`) | `commandcode -p "<prompt>"`（`positionalPrompt: false`） | `--yolo -t` | `--model <provider/model>` / `--effort <effort>` | `--output-format json`（首行可能为纯文本 + NDJSON + `result`） | 无 `-C`/`-w` 目录参数，依赖子进程 `cwd`；`~/.commandcode/trusted-projects.json` 声明式信任 |
 
 ## 2. CodeBuddy 接入与排错
 
@@ -202,9 +208,39 @@ export CODEARTS_CLI_SK="your-sk"
 - **声明式目录信任**：官方 `settings.json` 位于 `~/.gemini/antigravity-cli/settings.json`，字段 `"trustedWorkspaces": string[]`；适配器在 `trust` 中声明 `json-array` 驱动（`keyPath: ["trustedWorkspaces"]`、`pathStyle: "native"`），无缝复用 `trust-manager.js` 的自定义驱动机制，无需修改 `trust-manager.js`。
 - **实测要点**：`--dangerously-skip-permissions` 在新建临时目录中可直接读写文件（无需目录信任弹窗）并返回 `status: "SUCCESS"`；原生不支持 `--max-turns` 与 `--disallowed-tools`，由 Prompt 铁律与 `hooks.postVerify` 兜底。
 
-## 8. 接入其他自定义 CLI（`codex` / `gemini` 等）
+## 8. CommandCode CLI (`commandcode`) 实测接入与避坑（实测 `1.100.3`）
+
+- **一键预设**：在 `npm run tui` 的 Tab 1 按 `a` 选择 **CommandCode CLI**，预设会保留全部常用模型映射、`supportedEfforts` 与声明式 `trust` 配置。
+- **禁止使用 `cmd` 作为二进制名或别名**：Windows 下 `cmd` 会与系统 `cmd.exe` 冲突；预设固定使用 `commandcode`（产品别名 `command-code` / `cmdc`，不要写成 `cmd`）。
+- **无头命令模板**：`commandcode -p {prompt} --model {model} --yolo -t --max-turns {maxTurns} --output-format json --no-session --skip-onboarding --no-auto-update [--effort {effort}]`。CommandCode 没有 `-C`/`-w <dir>` 目录切换参数（`-w` 表示 worktree 模式），直接依赖子进程 `cwd`；`contextFlag: ""`、`attachFlag: ""`、`positionalPrompt: false`。
+- **混合文本 + NDJSON 输出**：传入 `--effort` 时，stdout 首行会先输出纯文本（例如 `Reasoning effort set to low for DeepSeek V4.1 Flash (latest).`），随后才是事件 NDJSON 行与末尾汇总行。成功汇总行为 `{"type":"result","subtype":"success","sessionId":"...","stopReason":"...","usage":{...},"durationMs":...,"finalText":"OK"}`（无 `is_error` 字段）；失败汇总行为 `{"type":"result","subtype":"error",...,"error":"Error: Authentication failed. Please run \"cmdc login\" first."}`。路由器在整体 JSON 解析失败或首字符非 `[`/`{` 时自动回退逐行 NDJSON 扫描，识别 `result.subtype=success/error`、`event.type=run_error` 与 `run_end.result.stopReason=run_error`，且成功文本即使包含 `quota` 等字样也不会误判。
+- **鉴权 / 模型 / 思考档位错误特征**：认证失败（`exit=3`）包含 `Authentication failed`、`Your API key has expired`、`cmdc login` / `cmd login`；未知模型（`exit=1`）包含 `unknown model "..."`；非法 `--effort`（`exit=1`）包含 `Unknown effort "...". Supported: off, low, high, max.` 或 `has no adjustable reasoning effort`；`--max-turns` 达到上限时退出码为 `8`。上述特征已纳入探活/冷却/伪成功拦截。
+- **分模型 `--effort` 强校验与免费探活模型**：默认探活模型采用免费账号可用的 `reflection/beam-contributor:free`（支持 `low/medium/high/xhigh/max` 全部常规档位，避开不支持 `--effort` 的 `recursive/flint-v1.1:free`）。预设内置 11 个核心模型映射：
+  - `hy4flash-free` → `reflection/beam-contributor:free`（`low/medium/high/xhigh/max`，免费探活与零成本侦察）
+  - `deepseek-flash-1214` → `deepseek/deepseek-v4.1-flash`（`off/low/high/max`）
+  - `minimax-m4` → `minimax/minimax-m4`（`low/medium/high/xhigh/max`）
+  - `minimax-m3.1-flash` → `minimax/minimax-m3.1-flash`（`low/medium/high/xhigh/max`）
+  - `glm-5.3-flash` → `z-ai/glm-5.3-flash`（`low/high/max`）
+  - `mimo-v2.6-pro` → `xiaomi/mimo-v2.6-pro`（`off/high`）
+  - `hy4flash` → `tencent/hy4-flash`（`off/high`）
+  - `qwen3.8-flash` → `qwen/qwen3.8-flash`、`step-5` → `stepfun/step-5`、`gpt-6.3-astra` → `gpt-6.3-astra`、`gpt-6.2-sol` → `gpt-6.2-sol`
+  - `EFFORT_RANK` 已将 `off` 与 `none` 置于同级 `0`，`clampEffortToSupported` 会把 `deepseek/deepseek-v4.1-flash` 的 `medium`/`xhigh` 分别夹紧为 `low`/`high`，把 `xiaomi/mimo-v2.6-pro` 的 `low` 夹紧为 `off`，避免直接触发 exit=1。
+- **目录信任声明式配置**：配置文件为 `~/.commandcode/trusted-projects.json`，严格匹配 Zod Schema：`version: 1`，`projects` 为对象映射；Windows（或含盘符路径）下 key 使用小写原生路径，POSIX 下为原生路径；value 为 `{ trustedAt: <ISO string>, source: "prompt"|"flag"|"worktree"|"empty-directory"|"legacy" }`；精确匹配目录、**不继承父目录**。预设声明：
+  ```json
+  {
+    "file": "~/.commandcode/trusted-projects.json",
+    "format": "json-project-record",
+    "keyPath": ["projects"],
+    "pathStyle": "native-lower-win32",
+    "version": 1,
+    "source": "flag"
+  }
+  ```
+  写入时保留已有顶层字段（如 `legacy`），取消信任时仅删除目标项目 key，不破坏其他项目记录。
+
+## 9. 接入其他自定义 CLI（`codex` / `gemini` 等）
 
 1. 运行 `npm run tui` 打开独立于 `skills/` 的零依赖配置台（0 额外 Skill Token）。
-2. 在平台页一键选择内置预设（`opencode` / `claude` / `codex` / `gemini` / 自定义）并保存到目标配置层（全局 `~/.agent-router.json` 或项目 `.specs/router.config.json`）。
+2. 在平台页一键选择内置预设（`opencode` / `claude` / `codex` / `gemini` / `commandcode` / 自定义）并保存到目标配置层（全局 `~/.agent-router.json` 或项目 `.specs/router.config.json`）。
 3. 执行两阶段探活：先检查可执行文件是否存在与版本（presence 阶段），再以最小提示词无头调用验证参数、模型与鉴权（probe 阶段，结果区分 `PASS` / `WARN` / `FAIL`）。
 4. 在 `adapters.<cli>.models` 中配置逻辑模型到平台模型 ID 的映射（支持字符串或带 `id`/档位覆盖的对象），再运行 `npm run lanes` 与 `npm run doctor` 核对生效链与可执行状态。

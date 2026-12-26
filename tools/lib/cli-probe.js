@@ -19,40 +19,64 @@ const PRESENCE_TIMEOUT_MS = 5000;
 const UNKNOWN_OPTION_RE =
   /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
 const PSEUDO_SUCCESS_RE =
-  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
+  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
 
 function isStructuredJsonSuccess(stdoutText) {
   const trimmed = String(stdoutText || "").trim();
-  if (!trimmed || (trimmed[0] !== "[" && trimmed[0] !== "{")) return false;
-  try {
-    const parsed = JSON.parse(trimmed);
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      if (!isPlainObject(item)) continue;
-      if (item.type === "result") {
-        return (
-          item.is_error === false &&
-          item.subtype === "success" &&
-          !item.api_error_status
-        );
-      }
-      if (
-        typeof item.status === "string" &&
-        Object.prototype.hasOwnProperty.call(item, "conversation_id")
-      ) {
-        return item.status === "SUCCESS" && !item.error;
-      }
+  if (!trimmed) return false;
+  const resultOutcome = (item) => {
+    if (!isPlainObject(item) || item.type !== "result") return null;
+    if (
+      item.subtype === "error" ||
+      item.is_error === true ||
+      Boolean(item.error) ||
+      Boolean(item.api_error_status)
+    ) {
+      return false;
     }
-    return false;
-  } catch {}
-  // NDJSON event stream fallback (e.g. CodeArts / OpenCode --format json, Pi --mode json)
+    if (
+      item.subtype === "success" &&
+      item.is_error !== true &&
+      !item.error &&
+      !item.api_error_status
+    ) {
+      return true;
+    }
+    return null;
+  };
+
+  if (trimmed[0] === "[" || trimmed[0] === "{") {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      let hasResultSuccess = false;
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        if (!isPlainObject(item)) continue;
+        const outcome = resultOutcome(item);
+        if (outcome === false) return false;
+        if (outcome === true) {
+          hasResultSuccess = true;
+          continue;
+        }
+        if (
+          typeof item.status === "string" &&
+          Object.prototype.hasOwnProperty.call(item, "conversation_id")
+        ) {
+          return item.status === "SUCCESS" && !item.error;
+        }
+      }
+      return hasResultSuccess;
+    } catch {}
+  }
+  // NDJSON event stream fallback (e.g. CodeArts / OpenCode / Pi / CommandCode mixed output)
   let hasStopFinish = false;
   let hasPiAgentSuccess = false;
   let hasCodexTurnCompleted = false;
   let hasAgyStreamSuccess = false;
+  let hasResultSuccess = false;
   for (const rawLine of trimmed.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -63,6 +87,22 @@ function isStructuredJsonSuccess(stdoutText) {
       continue;
     }
     if (!isPlainObject(item)) continue;
+    const outcome = resultOutcome(item);
+    if (outcome === false) return false;
+    if (outcome === true) {
+      hasResultSuccess = true;
+      continue;
+    }
+    if (
+      item.type === "event" &&
+      isPlainObject(item.event) &&
+      (item.event.type === "run_error" ||
+        (item.event.type === "run_end" &&
+          isPlainObject(item.event.result) &&
+          item.event.result.stopReason === "run_error"))
+    ) {
+      return false;
+    }
     if (item.type === "error") return false;
     if (item.type === "turn.failed") return false;
     if (item.type === "turn.completed") hasCodexTurnCompleted = true;
@@ -97,7 +137,13 @@ function isStructuredJsonSuccess(stdoutText) {
       hasStopFinish = true;
     }
   }
-  return hasStopFinish || hasPiAgentSuccess || hasCodexTurnCompleted || hasAgyStreamSuccess;
+  return (
+    hasStopFinish ||
+    hasPiAgentSuccess ||
+    hasCodexTurnCompleted ||
+    hasAgyStreamSuccess ||
+    hasResultSuccess
+  );
 }
 
 const ADAPTER_PRESETS = {
@@ -310,6 +356,75 @@ const ADAPTER_PRESETS = {
       format: "json-array",
       keyPath: ["trustedWorkspaces"],
       pathStyle: "native",
+    },
+  },
+  commandcode: {
+    key: "commandcode",
+    label: "CommandCode CLI",
+    bin: "commandcode",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "--model",
+      "{model}",
+      "--yolo",
+      "-t",
+      "--max-turns",
+      "{maxTurns}",
+      "--output-format",
+      "json",
+      "--no-session",
+      "--skip-onboarding",
+      "--no-auto-update",
+    ],
+    effortFlag: "--effort",
+    contextFlag: "",
+    attachFlag: "",
+    positionalPrompt: false,
+    quotaErrorRegex:
+      "(Authentication failed|Your API key has expired|cmdc login|cmd login|unknown model|\"subtype\":\"error\"|\"stopReason\":\"run_error\"|\"type\":\"run_error\"|Unknown effort|has no adjustable reasoning effort|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+    sampleModel: "reflection/beam-contributor:free",
+    models: {
+      "hy4flash-free": {
+        id: "reflection/beam-contributor:free",
+        supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      "deepseek-flash-1214": {
+        id: "deepseek/deepseek-v4.1-flash",
+        supportedEfforts: ["off", "low", "high", "max"],
+      },
+      "minimax-m4": {
+        id: "minimax/minimax-m4",
+        supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      "minimax-m3.1-flash": {
+        id: "minimax/minimax-m3.1-flash",
+        supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      "glm-5.3-flash": {
+        id: "z-ai/glm-5.3-flash",
+        supportedEfforts: ["low", "high", "max"],
+      },
+      "mimo-v2.6-pro": {
+        id: "xiaomi/mimo-v2.6-pro",
+        supportedEfforts: ["off", "high"],
+      },
+      hy4flash: {
+        id: "tencent/hy4-flash",
+        supportedEfforts: ["off", "high"],
+      },
+      "qwen3.8-flash": "qwen/qwen3.8-flash",
+      "step-5": "stepfun/step-5",
+      "gpt-6.3-astra": "gpt-6.3-astra",
+      "gpt-6.2-sol": "gpt-6.2-sol",
+    },
+    trust: {
+      file: "~/.commandcode/trusted-projects.json",
+      format: "json-project-record",
+      keyPath: ["projects"],
+      pathStyle: "native-lower-win32",
+      version: 1,
+      source: "flag",
     },
   },
   custom: {

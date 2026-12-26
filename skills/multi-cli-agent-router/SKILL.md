@@ -61,3 +61,15 @@ description: 纯路由框架技能 (多 CLI 多 Agent 协同路由 + 独立模�
 1. **基线冻结**: 并发前由主指挥将公共类型与接口 Schema 提交至主分支，所有并发任务视契约文件为只读。
 2. **物理隔离 (`git worktree`)**: 为每个任务建独立工作树与分支 (`git worktree add ../wt-T<N>-<slug> -b feat/T<N>-<slug>`)，发车前确保依赖与虚拟环境就绪。
 3. **跨配额池错峰并发**: 并行时通过 `--cli` 或 `--profile` 将不同任务分流至不同 CLI 配额池，且独占可写路径零交集；合并时逐分支终审，合并后跑全量集成测试并清理 worktree。
+4. **多波次 DAG 并发编排 (`--batch`)**: 2 波及以上或依赖链场景改用 Manifest 编排器 (字段与 ROS 2 范例见 `docs/parallel-dispatch.md`、`examples/batch.ros2.example.json`)：
+
+   ```bash
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch <manifest> [--dry-run]   # 预览波次/路由/环境，再正式启动
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch-status <runId>           # 查看各任务状态与 worktree 路径
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch-check-conflicts <runId>  # 检查跨任务文件重叠与模拟合并冲突
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch-resume <runId>           # 断点续跑 (保留已通过任务)
+   node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch-cleanup <runId> [--force] # 清理 worktree 与任务分支
+   ```
+
+   - **默认不合并至主分支**: 各任务隔离在独立 `git worktree` 与 `agent-router/<runId>/<taskId>` 分支，下游经由编排器只读快照继承上游，主分支零污染；审阅后再人工合并。
+   - **`writablePaths` 越界拦截**: 任一任务修改范围外文件即判 `SCOPE_VIOLATION` (退出码 `26`)；环依赖或同波次路径冲突预检为 `25`，快照合并冲突 `DEP_CONFLICT` 为 `27`。

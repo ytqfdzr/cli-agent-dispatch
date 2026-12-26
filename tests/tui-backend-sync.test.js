@@ -379,6 +379,8 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
     "codex",
     "gemini",
     "pi",
+    "agy",
+    "commandcode",
     "custom",
   ]) {
     assert.ok(ADAPTER_PRESETS[key], `ADAPTER_PRESETS.${key} exists`);
@@ -650,6 +652,87 @@ test("T14 ADAPTER_PRESETS includes pi and matches real claude/opencode/pi adapte
     "(provider\\.no-route|Model unavailable|Variant unavailable|\"type\":\"error\"|unauthorized|rate[_ -]?limit|insufficient|429)"
   );
   assert.equal(ADAPTER_PRESETS.opencode.sampleModel, "opencode/deepseek-v4.1-flash-free");
+});
+
+test("T21 ADAPTER_PRESETS includes commandcode after agy with verified models and trust", () => {
+  const cc = ADAPTER_PRESETS.commandcode;
+  assert.ok(cc, "ADAPTER_PRESETS.commandcode exists");
+  assert.equal(cc.key, "commandcode");
+  assert.equal(cc.label, "CommandCode CLI");
+  assert.equal(cc.bin, "commandcode");
+  assert.deepEqual(cc.baseArgs, [
+    "-p",
+    "{prompt}",
+    "--model",
+    "{model}",
+    "--yolo",
+    "-t",
+    "--max-turns",
+    "{maxTurns}",
+    "--output-format",
+    "json",
+    "--no-session",
+    "--skip-onboarding",
+    "--no-auto-update",
+  ]);
+  assert.equal(cc.effortFlag, "--effort");
+  assert.equal(cc.contextFlag, "");
+  assert.equal(cc.attachFlag, "");
+  assert.equal(cc.positionalPrompt, false);
+  assert.equal(
+    cc.quotaErrorRegex,
+    "(Authentication failed|Your API key has expired|cmdc login|cmd login|unknown model|\"subtype\":\"error\"|\"stopReason\":\"run_error\"|\"type\":\"run_error\"|Unknown effort|has no adjustable reasoning effort|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)"
+  );
+  assert.equal(cc.sampleModel, "reflection/beam-contributor:free");
+  assert.deepEqual(cc.models["hy4flash-free"], {
+    id: "reflection/beam-contributor:free",
+    supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+  });
+  assert.deepEqual(cc.models, {
+    "hy4flash-free": {
+      id: "reflection/beam-contributor:free",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+    },
+    "deepseek-flash-1214": {
+      id: "deepseek/deepseek-v4.1-flash",
+      supportedEfforts: ["off", "low", "high", "max"],
+    },
+    "minimax-m4": {
+      id: "minimax/minimax-m4",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+    },
+    "minimax-m3.1-flash": {
+      id: "minimax/minimax-m3.1-flash",
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+    },
+    "glm-5.3-flash": {
+      id: "z-ai/glm-5.3-flash",
+      supportedEfforts: ["low", "high", "max"],
+    },
+    "mimo-v2.6-pro": {
+      id: "xiaomi/mimo-v2.6-pro",
+      supportedEfforts: ["off", "high"],
+    },
+    hy4flash: {
+      id: "tencent/hy4-flash",
+      supportedEfforts: ["off", "high"],
+    },
+    "qwen3.8-flash": "qwen/qwen3.8-flash",
+    "step-5": "stepfun/step-5",
+    "gpt-6.3-astra": "gpt-6.3-astra",
+    "gpt-6.2-sol": "gpt-6.2-sol",
+  });
+  assert.deepEqual(cc.trust, {
+    file: "~/.commandcode/trusted-projects.json",
+    format: "json-project-record",
+    keyPath: ["projects"],
+    pathStyle: "native-lower-win32",
+    version: 1,
+    source: "flag",
+  });
+  const keys = Object.keys(ADAPTER_PRESETS);
+  assert.ok(keys.indexOf("commandcode") > keys.indexOf("agy"));
+  assert.ok(keys.indexOf("commandcode") < keys.indexOf("custom"));
 });
 
 test("T15 ADAPTER_PRESETS includes agy and codex stays byte-identical to preset adapters.codex", () => {

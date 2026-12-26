@@ -849,7 +849,7 @@ function makeMockAdapter(script, extra = {}) {
 }
 
 test("ADAPTER_PRESETS exposes required presets and fields", () => {
-  for (const key of ["opencode", "doubao", "claude", "codex", "gemini", "pi", "agy", "custom"]) {
+  for (const key of ["opencode", "doubao", "claude", "codex", "gemini", "pi", "agy", "commandcode", "custom"]) {
     const preset = ADAPTER_PRESETS[key];
     assert.ok(preset, `preset ${key} exists`);
     for (const field of [
@@ -2716,6 +2716,168 @@ process.exit(1);
   }
 );
 
+test(
+  "T21 CommandCode probe handles mixed text+NDJSON and auth/model/effort errors; TUI form keeps trust and models",
+  { timeout: 20000 },
+  async () => {
+    const trustManager = require("../tools/lib/trust-manager.js");
+    const tui = require("../tools/tui.js");
+    const dir = makeTempDir("tui-t21-");
+    const ccPass = writeMockScript(
+      dir,
+      "cc-pass.js",
+      `
+console.log("Reasoning effort set to low for DeepSeek V4.1 Flash (latest).");
+console.log(JSON.stringify({ type: "event", event: { type: "run_start" } }));
+console.log(JSON.stringify({ type: "event", event: { type: "turn_start" } }));
+console.log(JSON.stringify({ type: "event", event: { type: "run_end", result: { stopReason: "end_turn" } } }));
+console.log(JSON.stringify({
+  type: "result",
+  subtype: "success",
+  sessionId: "s1",
+  stopReason: "end_turn",
+  usage: { input_tokens: 1 },
+  durationMs: 1,
+  finalText: "OK quota usage info"
+}));
+process.exit(0);
+`
+    );
+    const ccAuth = writeMockScript(
+      dir,
+      "cc-auth.js",
+      `
+console.log("Reasoning effort set to low for DeepSeek V4.1 Flash (latest).");
+console.log(JSON.stringify({ type: "event", event: { type: "run_error", message: "Authentication failed" } }));
+console.log(JSON.stringify({
+  type: "result",
+  subtype: "error",
+  sessionId: "s1",
+  usage: {},
+  durationMs: 1,
+  finalText: "",
+  error: "Error: Authentication failed. Please run \\"cmdc login\\" first."
+}));
+process.exit(3);
+`
+    );
+    const ccUnknownModel = writeMockScript(
+      dir,
+      "cc-unknown-model.js",
+      `
+console.log('unknown model "deepseek/missing"');
+process.exit(1);
+`
+    );
+    const ccUnknownEffort = writeMockScript(
+      dir,
+      "cc-unknown-effort.js",
+      `
+console.log('Unknown effort "turbo". Supported: off, low, high, max.');
+process.exit(1);
+`
+    );
+    try {
+      const ccAdapter = makeMockAdapter(ccPass, {
+        effortFlag: "--effort",
+        quotaErrorRegex: ADAPTER_PRESETS.commandcode.quotaErrorRegex,
+        models: ADAPTER_PRESETS.commandcode.models,
+      });
+      const pass = await probeAdapterHeadless(
+        "commandcode",
+        ccAdapter,
+        "deepseek-flash-1214",
+        { timeoutMs: 5000, autoTrust: false }
+      );
+      assert.equal(pass.status, "PASS");
+      assert.equal(pass.exitCode, 0);
+      assert.equal(pass.resolvedModel, "deepseek/deepseek-v4.1-flash");
+      assert.ok(pass.commandPreview.includes("--effort high"));
+
+      const auth = await probeAdapterHeadless(
+        "commandcode",
+        makeMockAdapter(ccAuth, {
+          quotaErrorRegex: ADAPTER_PRESETS.commandcode.quotaErrorRegex,
+        }),
+        "deepseek/deepseek-v4.1-flash",
+        { timeoutMs: 5000, autoTrust: false }
+      );
+      assert.equal(auth.status, "WARN");
+      assert.equal(auth.exitCode, 3);
+
+      const unknownModel = await probeAdapterHeadless(
+        "commandcode",
+        makeMockAdapter(ccUnknownModel, {
+          quotaErrorRegex: ADAPTER_PRESETS.commandcode.quotaErrorRegex,
+        }),
+        "deepseek/deepseek-v4.1-flash",
+        { timeoutMs: 5000, autoTrust: false }
+      );
+      assert.equal(unknownModel.status, "WARN");
+      assert.equal(unknownModel.exitCode, 1);
+
+      const unknownEffort = await probeAdapterHeadless(
+        "commandcode",
+        makeMockAdapter(ccUnknownEffort, {
+          quotaErrorRegex: ADAPTER_PRESETS.commandcode.quotaErrorRegex,
+        }),
+        "deepseek/deepseek-v4.1-flash",
+        { timeoutMs: 5000, autoTrust: false }
+      );
+      assert.equal(unknownEffort.status, "WARN");
+      assert.equal(unknownEffort.exitCode, 1);
+
+      const workDir = path.join(dir, "work");
+      const homeDir = path.join(dir, "home");
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      const state = createInitialState({
+        workDir,
+        homeDir,
+        cooldownFile: path.join(workDir, "cd.json"),
+      });
+
+      tui.openAdapterForm(state, "commandcode", null, { isEdit: false });
+      assert.deepEqual(state.modal.meta.trust, ADAPTER_PRESETS.commandcode.trust);
+      const built = tui.buildAdapterFromForm(state.modal);
+      assert.equal(built.probeModel, "reflection/beam-contributor:free");
+      assert.equal(built.adapter.effortFlag, "--effort");
+      assert.equal(built.adapter.positionalPrompt, false);
+      assert.deepEqual(built.adapter.models, ADAPTER_PRESETS.commandcode.models);
+      assert.notEqual(built.adapter.models, ADAPTER_PRESETS.commandcode.models);
+      assert.deepEqual(built.adapter.trust, ADAPTER_PRESETS.commandcode.trust);
+      assert.notEqual(built.adapter.trust, ADAPTER_PRESETS.commandcode.trust);
+
+      const entries = trustManager.buildTrustEntries(
+        { adapters: { commandcode: built.adapter } },
+        workDir,
+        homeDir
+      );
+      const ccEntry = entries.find((entry) => entry.id === "commandcode");
+      assert.ok(ccEntry && ccEntry.supported);
+      assert.equal(
+        ccEntry.configPath,
+        path.join(homeDir, ".commandcode", "trusted-projects.json")
+      );
+
+      // Editing an existing adapter keeps its existing models mapping.
+      const existing = {
+        ...built.adapter,
+        models: { "custom-logical": { id: "custom/id", supportedEfforts: ["off"] } },
+      };
+      tui.openAdapterForm(state, "commandcode", existing, {
+        isEdit: true,
+        name: "commandcode",
+      });
+      const edited = tui.buildAdapterFromForm(state.modal);
+      assert.deepEqual(edited.adapter.models, existing.models);
+      assert.deepEqual(edited.adapter.trust, ADAPTER_PRESETS.commandcode.trust);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
 test("T14 TUI openAdapterForm claude preset round-trips disallowedTools arg with spaces and comma", () => {
   const workDir = makeTempDir("tui-t14-form-work-");
   const homeDir = makeTempDir("tui-t14-form-home-");
@@ -2854,3 +3016,55 @@ process.exit(1);
     }
   }
 );
+
+test("probe retry restores adapter form modal with type=form instead of empty generic modal", () => {
+  const workDir = makeTempDir("tui-probe-retry-work-");
+  const homeDir = makeTempDir("tui-probe-retry-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    const state = createInitialState({ workDir, homeDir, cooldownFile });
+    state.activeTab = "platforms";
+    state.subView = null;
+    const tui = require("../tools/tui.js");
+
+    tui.openAdapterForm(state, "commandcode", null, { isEdit: false });
+    assert.equal(state.modal.type, "form");
+    // Point bin to a guaranteed nonexistent executable so probe fails deterministically.
+    const binField = state.modal.fields.find((f) => f.key === "bin");
+    binField.value = "__nonexistent_cmdc_bin_for_retry_test__";
+    state.modal.editing = true;
+
+    // Submit form -> enters probe modal.
+    handleKeypress(state, "", { name: "s", ctrl: true });
+    assert.ok(state.modal);
+    assert.equal(state.modal.type, "probe");
+    assert.ok(state.modal.formSnapshot);
+    assert.equal(state.modal.formSnapshot.type, "form");
+
+    // Abort any background timer/probe and simulate failed result, then press 'e' to return to edit form.
+    if (state.modal.controller) state.modal.controller.abort();
+    if (state._probeTimer) {
+      clearInterval(state._probeTimer);
+      state._probeTimer = null;
+    }
+    state.modal.phase = "result";
+    state.modal.result = { status: "FAIL", stage: "presence", reason: "missing binary" };
+
+    handleKeypress(state, "e", { name: "e" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.type, "form");
+    assert.equal(state.modal.purpose, "adapter-add");
+    assert.equal(state.modal.editing, false);
+    assert.equal(
+      state.modal.fields.find((f) => f.key === "bin").value,
+      "__nonexistent_cmdc_bin_for_retry_test__"
+    );
+
+    const rendered = renderScreen(state, { cols: 120, rows: 30, theme: "mono", glyphs: "unicode" });
+    assert.match(rendered, /__nonexistent_cmdc_bin_for_retry_test__/);
+    assert.doesNotMatch(rendered, /│ Esc 关闭\s+│/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

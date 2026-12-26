@@ -731,6 +731,110 @@ test("custom adapter.trust entries read/write while adapters without trust are u
   }
 });
 
+test("T21 json-project-record + native-lower-win32 matches CommandCode Zod schema with exact matching", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-commandcode-");
+  try {
+    const configPath = path.join(homeDir, ".commandcode", "trusted-projects.json");
+    const trust = {
+      file: "~/.commandcode/trusted-projects.json",
+      format: "json-project-record",
+      keyPath: ["projects"],
+      pathStyle: "native-lower-win32",
+      version: 1,
+      source: "flag",
+    };
+    const cfg = {
+      adapters: {
+        commandcode: { bin: "commandcode", label: "CommandCode CLI", trust },
+        badversion: {
+          bin: "badversion",
+          trust: { ...trust, file: "~/.badversion/trusted-projects.json", version: "1" },
+        },
+        badsource: {
+          bin: "badsource",
+          trust: { ...trust, file: "~/.badsource/trusted-projects.json", source: "  " },
+        },
+      },
+    };
+
+    // Optional version/source are strictly validated.
+    assert.equal(
+      findEntry(tm.buildTrustEntries(cfg, workDir, homeDir), "badversion").supported,
+      false
+    );
+    assert.equal(
+      findEntry(tm.buildTrustEntries(cfg, workDir, homeDir), "badsource").supported,
+      false
+    );
+
+    writeJson(configPath, { legacy: { keep: true }, otherTopLevel: "keep" });
+    const parentDir = "C:\\Users\\Alice\\Workspace";
+    const childDir = "C:\\Users\\Alice\\Workspace\\My-Project";
+    const childKey = "c:\\users\\alice\\workspace\\my-project";
+    let entries = tm.buildTrustEntries(cfg, childDir, homeDir);
+    let entry = findEntry(entries, "commandcode");
+    assert.equal(entry.supported, true);
+    assert.equal(entry.configPath, configPath);
+    assert.equal(entry.trusted, false);
+
+    assert.equal(tm.applyTrustForCli(entry, childDir, { homeDir }).status, "OK");
+    let data = readJson(configPath);
+    assert.equal(data.version, 1);
+    assert.deepEqual(data.legacy, { keep: true });
+    assert.equal(data.otherTopLevel, "keep");
+    assert.deepEqual(Object.keys(data.projects), [childKey]);
+    assert.deepEqual(Object.keys(data.projects[childKey]).sort(), ["source", "trustedAt"]);
+    assert.equal(data.projects[childKey].source, "flag");
+    assert.ok(!Number.isNaN(Date.parse(data.projects[childKey].trustedAt)));
+
+    // Exact match only; parent path is not treated as inherited trust.
+    entry = findEntry(tm.buildTrustEntries(cfg, parentDir, homeDir), "commandcode");
+    assert.equal(entry.trusted, false);
+    assert.equal(entry.exactTrusted, false);
+    assert.equal(entry.inheritedFrom, null);
+    entry = findEntry(
+      tm.buildTrustEntries(cfg, "C:\\USERS\\ALICE\\WORKSPACE\\MY-PROJECT", homeDir),
+      "commandcode"
+    );
+    assert.equal(entry.trusted, true);
+    assert.equal(entry.exactTrusted, true);
+
+    // Remove only the target key while preserving version, legacy and sibling entries.
+    const siblingDir = "C:\\Users\\Alice\\Other";
+    const siblingEntry = findEntry(
+      tm.buildTrustEntries(cfg, siblingDir, homeDir),
+      "commandcode"
+    );
+    assert.equal(tm.applyTrustForCli(siblingEntry, siblingDir, { homeDir }).status, "OK");
+    const removeEntry = findEntry(
+      tm.buildTrustEntries(cfg, childDir, homeDir),
+      "commandcode"
+    );
+    assert.equal(tm.removeTrustForCli(removeEntry, childDir, { homeDir }).status, "OK");
+    data = readJson(configPath);
+    assert.equal(data.version, 1);
+    assert.deepEqual(data.legacy, { keep: true });
+    assert.equal(data.otherTopLevel, "keep");
+    assert.deepEqual(Object.keys(data.projects), ["c:\\users\\alice\\other"]);
+
+    // ensureAutoTrustForCli works through the declarative driver.
+    const auto = tm.ensureAutoTrustForCli("commandcode", cfg, workDir, { homeDir });
+    assert.equal(auto.attempted, true);
+    assert.equal(auto.blocked, false);
+    assert.deepEqual(auto.applied, ["commandcode"]);
+    const autoKey = tm.normalizeTrustPath(workDir, "native-lower-win32");
+    data = readJson(configPath);
+    assert.equal(data.projects[autoKey].source, "flag");
+    assert.ok(!Number.isNaN(Date.parse(data.projects[autoKey].trustedAt)));
+    assert.equal(
+      findEntry(tm.buildTrustEntries(cfg, workDir, homeDir), "commandcode").exactTrusted,
+      true
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // TUI Tab 4 state machine and rendering
 // ---------------------------------------------------------------------------

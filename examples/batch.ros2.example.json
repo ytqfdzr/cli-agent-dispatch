@@ -1,0 +1,86 @@
+{
+  "name": "ros2-nav-diamond",
+  "baseRef": "HEAD",
+  "worktreeRoot": "../.agent-wt",
+  "maxConcurrency": 3,
+  "maxPerCli": 1,
+  "cliDistribution": "spread",
+  "profile": "quality",
+  "failFast": false,
+  "allowDirtyBase": false,
+  "setupCmd": [
+    "source /opt/ros/humble/setup.bash && colcon list >/dev/null"
+  ],
+  "env": {
+    "ROS_DOMAIN_ID": "{slot}",
+    "CMAKE_BUILD_PARALLEL_LEVEL": "4",
+    "ROS_LOCALHOST_ONLY": "1"
+  },
+  "ignorePaths": [
+    "build/**",
+    "install/**",
+    "log/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    ".pytest_cache/**",
+    "compile_commands.json"
+  ],
+  "tasks": [
+    {
+      "id": "wave1-msgs",
+      "spec": ".specs/T-ros2-wave1-msgs.md",
+      "lane": "main",
+      "dependsOn": [],
+      "writablePaths": ["src/nav_msgs/**"],
+      "effort": "high",
+      "context": "200k",
+      "turns": 20,
+      "postVerify": [
+        "source /opt/ros/humble/setup.bash && colcon build --packages-select nav_msgs --cmake-args -DCMAKE_BUILD_PARALLEL_LEVEL=4",
+        "source /opt/ros/humble/setup.bash && colcon test --packages-select nav_msgs --event-handlers console_direct+"
+      ]
+    },
+    {
+      "id": "wave2-cpp-planner",
+      "spec": ".specs/T-ros2-wave2-cpp-planner.md",
+      "lane": "algo-opt",
+      "dependsOn": ["wave1-msgs"],
+      "writablePaths": ["src/cpp_planner/**"],
+      "effort": "high",
+      "context": "200k",
+      "turns": 25,
+      "postVerify": [
+        "source /opt/ros/humble/setup.bash && colcon build --packages-up-to cpp_planner --cmake-args -DCMAKE_BUILD_PARALLEL_LEVEL=4",
+        "source /opt/ros/humble/setup.bash && colcon test --packages-select cpp_planner --event-handlers console_direct+"
+      ]
+    },
+    {
+      "id": "wave2-py-behavior",
+      "spec": ".specs/T-ros2-wave2-py-behavior.md",
+      "lane": "main",
+      "dependsOn": ["wave1-msgs"],
+      "writablePaths": ["src/py_behavior/**"],
+      "effort": "medium",
+      "context": "200k",
+      "turns": 20,
+      "postVerify": [
+        "source /opt/ros/humble/setup.bash && colcon build --packages-up-to py_behavior",
+        "source /opt/ros/humble/setup.bash && source install/setup.bash && python3 -m pytest -q src/py_behavior/test"
+      ]
+    },
+    {
+      "id": "wave3-bringup",
+      "spec": ".specs/T-ros2-wave3-bringup.md",
+      "lane": "main",
+      "dependsOn": ["wave2-cpp-planner", "wave2-py-behavior"],
+      "writablePaths": ["src/nav_bringup/**"],
+      "effort": "high",
+      "context": "200k",
+      "turns": 20,
+      "postVerify": [
+        "source /opt/ros/humble/setup.bash && colcon build --packages-up-to nav_bringup --cmake-args -DCMAKE_BUILD_PARALLEL_LEVEL=4",
+        "source /opt/ros/humble/setup.bash && source install/setup.bash && ros2 pkg executables nav_bringup"
+      ]
+    }
+  ]
+}

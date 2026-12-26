@@ -483,7 +483,9 @@ function openAdapterForm(state, presetKey, existingAdapter, opts = {}) {
         quotaErrorRegex: preset.quotaErrorRegex,
         sampleModel: preset.sampleModel,
         trust: preset.trust,
-        models: {},
+        models: isPlainObject(preset.models)
+          ? JSON.parse(JSON.stringify(preset.models))
+          : {},
       };
   const adapterName = opts.isEdit
     ? opts.name
@@ -549,6 +551,11 @@ function buildAdapterFromForm(modal) {
   const preset = isPlainObject(ADAPTER_PRESETS[meta.presetKey])
     ? ADAPTER_PRESETS[meta.presetKey]
     : {};
+  const modelsSource = isPlainObject(existing.models)
+    ? existing.models
+    : isPlainObject(preset.models)
+      ? preset.models
+      : null;
   const adapter = {
     bin: String(values.bin || "").trim(),
     baseArgs: parseBaseArgsInput(values.baseArgs),
@@ -557,7 +564,7 @@ function buildAdapterFromForm(modal) {
     attachFlag: String(values.attachFlag || "").trim(),
     positionalPrompt: Boolean(values.positionalPrompt),
     quotaErrorRegex: String(values.quotaErrorRegex || "").trim(),
-    models: isPlainObject(existing.models) ? JSON.parse(JSON.stringify(existing.models)) : {},
+    models: modelsSource ? JSON.parse(JSON.stringify(modelsSource)) : {},
   };
   if (existing.sampleModel) adapter.sampleModel = existing.sampleModel;
   const effortTemplate = [existing.effortTemplate, preset.effortTemplate].find(
@@ -606,11 +613,13 @@ function submitForm(state, modal) {
         return;
       }
       const formSnapshot = {
+        type: modal.type || "form",
         purpose: modal.purpose,
         title: modal.title,
         fields: modal.fields.map((f) => ({ ...f })),
         focusIndex: modal.focusIndex,
-        editing: modal.editing,
+        editing: false,
+        message: "",
         meta: { ...meta },
       };
       closeModal(state);
@@ -965,7 +974,10 @@ function startAdapterProbe(state, adapterName, adapterObj, probeModel, formSnaps
     closeModal(state);
     if (formSnapshot) {
       openModal(state, {
+        type: "form",
         ...formSnapshot,
+        editing: false,
+        message: "",
         fields: formSnapshot.fields.map((f) => ({ ...f })),
       });
     }

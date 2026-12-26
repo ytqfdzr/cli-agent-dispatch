@@ -11,14 +11,14 @@ const SKILL_DIR = path.resolve(__dirname, "..");
 const trustManager = require("./trust-manager.js");
 
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR")/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
 
 const PLATFORM_COOLDOWN_RE =
-  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required)/i;
+  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required|Authentication failed|Your API key has expired|cmdc login|cmd login)/i;
 
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
-const EFFORT_RANK = { none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+const EFFORT_RANK = { off: 0, none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
 
 function clampEffortToSupported(effort, supportedEfforts) {
   if (
@@ -210,6 +210,37 @@ function parseArgs(argv) {
       args.excludeModels = (args.excludeModels || []).concat(items);
     },
     "--attach": (v) => args.attachments.push(v),
+    "--writable-paths": (v) => {
+      const items = String(v)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error(`参数 --writable-paths 缺少值`);
+      }
+      const next = Array.isArray(args.writablePaths) ? args.writablePaths.slice() : [];
+      for (const item of items) {
+        if (!next.includes(item)) next.push(item);
+      }
+      args.writablePaths = next;
+    },
+    "--ignore-paths": (v) => {
+      const items = String(v)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        throw new Error(`参数 --ignore-paths 缺少值`);
+      }
+      const next = Array.isArray(args.ignorePaths) ? args.ignorePaths.slice() : [];
+      for (const item of items) {
+        if (!next.includes(item)) next.push(item);
+      }
+      args.ignorePaths = next;
+    },
+    "--post-verify": (v) => {
+      args.postVerify = (args.postVerify || []).concat(v);
+    },
     "--turns": (v) => {
       const n = Number(v);
       if (!Number.isInteger(n) || n <= 0) {
@@ -217,6 +248,11 @@ function parseArgs(argv) {
       }
       args.turnsOverride = n;
     },
+    "--batch": (v) => (args.batch = v),
+    "--batch-resume": (v) => (args.batchResume = v),
+    "--batch-status": (v) => (args.batchStatus = v),
+    "--batch-check-conflicts": (v) => (args.batchCheckConflicts = v),
+    "--batch-cleanup": (v) => (args.batchCleanup = v),
   };
   const boolFlags = {
     "--no-cooldown": () => (args.noCooldown = true),
@@ -226,6 +262,8 @@ function parseArgs(argv) {
     "--doctor": () => (args.doctor = true),
     "--no-auto-trust": () => (args.noAutoTrust = true),
     "--trust": () => (args.trust = true),
+    "--allow-dirty-base": () => (args.allowDirtyBase = true),
+    "--force": () => (args.force = true),
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -589,31 +627,40 @@ function sleepSync(ms) {
 
 function saveCooldown(filePath, key, ms) {
   let tmpPath = null;
+  const cleanupTmp = () => {
+    if (!tmpPath) return;
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {}
+    tmpPath = null;
+  };
   try {
-    const data = loadCooldowns(filePath);
-    data[key] = Date.now() + ms;
-    tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
-    let lastErr = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    trustManager.withFileLock(filePath, () => {
       try {
-        fs.renameSync(tmpPath, filePath);
-        tmpPath = null;
-        return;
-      } catch (err) {
-        lastErr = err;
-        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY");
-        if (!retryable || attempt >= 3) throw err;
-        sleepSync(15 * (attempt + 1));
+        const data = loadCooldowns(filePath);
+        data[key] = Date.now() + ms;
+        tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), "utf8");
+        let lastErr = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            fs.renameSync(tmpPath, filePath);
+            tmpPath = null;
+            return;
+          } catch (err) {
+            lastErr = err;
+            const retryable = err && (err.code === "EPERM" || err.code === "EBUSY");
+            if (!retryable || attempt >= 3) throw err;
+            sleepSync(15 * (attempt + 1));
+          }
+        }
+        throw lastErr;
+      } finally {
+        cleanupTmp();
       }
-    }
-    throw lastErr;
+    });
   } catch {
-    if (tmpPath) {
-      try {
-        fs.rmSync(tmpPath, { force: true });
-      } catch {}
-    }
+    cleanupTmp();
   }
 }
 
@@ -623,7 +670,162 @@ function appendMetric(filePath, rec) {
   } catch {}
 }
 
-function getGitDirtySnapshot(cwd) {
+function normalizeRelPath(p) {
+  let s = String(p == null ? "" : p).trim().replace(/\\/g, "/");
+  s = s.replace(/\/+/g, "/");
+  while (s.startsWith("./")) s = s.slice(2);
+  while (s.endsWith("/")) s = s.slice(0, -1);
+  return s;
+}
+
+function globToRegExp(pattern) {
+  const pat = normalizeRelPath(pattern);
+  let re = "^";
+  let i = 0;
+  while (i < pat.length) {
+    const ch = pat[i];
+    if (ch === "*") {
+      if (pat[i + 1] === "*") {
+        let j = i;
+        while (pat[j] === "*") j++;
+        if (pat[j] === "/") {
+          re += "(?:[^/]+/)*";
+          i = j + 1;
+        } else if (j === pat.length) {
+          if (re.endsWith("/")) {
+            re = re.slice(0, -1) + "(?:/.*)?";
+          } else {
+            re += ".*";
+          }
+          i = j;
+        } else {
+          re += ".*";
+          i = j;
+        }
+      } else {
+        re += "[^/]*";
+        i++;
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+      i++;
+    } else {
+      re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      i++;
+    }
+  }
+  return new RegExp(`${re}$`);
+}
+
+function matchesPathPattern(relPath, pattern) {
+  const rel = normalizeRelPath(relPath);
+  const normPat = normalizeRelPath(pattern);
+  if (!rel || !normPat) return false;
+  if (!/[*?]/.test(normPat)) {
+    return rel === normPat || rel.startsWith(`${normPat}/`);
+  }
+  return globToRegExp(normPat).test(rel);
+}
+
+function matchesAnyPattern(relPath, patterns) {
+  if (!Array.isArray(patterns) || patterns.length === 0) return false;
+  return patterns.some((pattern) => matchesPathPattern(relPath, pattern));
+}
+
+const DEFAULT_IGNORED_BUILD_PATHS = [
+  "build/**",
+  "install/**",
+  "log/**",
+  "**/__pycache__/**",
+  "**/*.pyc",
+  ".pytest_cache/**",
+  "compile_commands.json",
+];
+
+function collectGitChangedFiles(cwd, ignorePaths = []) {
+  const res = spawnSync("git", ["status", "--porcelain=v1", "-uall", "-z"], {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    maxBuffer: 50 * 1024 * 1024,
+  });
+  if (!res || res.error || res.status !== 0) return null;
+  const ignoreList = Array.isArray(ignorePaths) ? ignorePaths : [];
+  const tokens = String(res.stdout || "").split("\0");
+  const files = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const code = entry.slice(0, 2);
+    const rel = entry.slice(3);
+    if (rel) files.add(normalizeRelPath(rel));
+    if (/[RC]/.test(code)) {
+      const src = tokens[i + 1];
+      if (src) files.add(normalizeRelPath(src));
+      i++;
+    }
+  }
+  return Array.from(files)
+    .filter((rel) => rel && !(ignoreList.length > 0 && matchesAnyPattern(rel, ignoreList)))
+    .sort();
+}
+
+function hashChangedFileState(cwd, rel) {
+  try {
+    const abs = path.join(cwd, rel);
+    const st = fs.statSync(abs);
+    if (!st.isFile()) return "__DELETED__";
+    return crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+  } catch {
+    return "__DELETED__";
+  }
+}
+
+function snapshotChangedFileStates(cwd, ignorePaths = []) {
+  const files = collectGitChangedFiles(cwd, ignorePaths);
+  if (files === null) return null;
+  const states = new Map();
+  for (const rel of files) {
+    states.set(rel, hashChangedFileState(cwd, rel));
+  }
+  return states;
+}
+
+function auditWritableScope(cwd, writablePaths, opts = {}) {
+  const ignorePaths = Array.isArray(opts && opts.ignorePaths) ? opts.ignorePaths : [];
+  const beforeStates = opts && opts.beforeStates instanceof Map ? opts.beforeStates : null;
+  if (!Array.isArray(writablePaths) || writablePaths.length === 0) {
+    return { ok: true, auditedFiles: [], ignoredFiles: [], violations: [] };
+  }
+  const allChanged = collectGitChangedFiles(cwd, []);
+  if (allChanged === null) {
+    return { ok: true, auditedFiles: [], ignoredFiles: [], violations: [] };
+  }
+  const ignoredFiles = [];
+  const candidates = [];
+  for (const rel of allChanged) {
+    if (matchesAnyPattern(rel, ignorePaths)) ignoredFiles.push(rel);
+    else candidates.push(rel);
+  }
+  let auditedFiles = candidates;
+  if (beforeStates) {
+    auditedFiles = candidates.filter((rel) => {
+      if (!beforeStates.has(rel)) return true;
+      return hashChangedFileState(cwd, rel) !== beforeStates.get(rel);
+    });
+  }
+  const violations = auditedFiles.filter((rel) => !matchesAnyPattern(rel, writablePaths));
+  return {
+    ok: violations.length === 0,
+    auditedFiles,
+    ignoredFiles,
+    violations,
+  };
+}
+
+function getGitDirtySnapshot(cwd, ignorePaths = []) {
+  const ignoreList = Array.isArray(ignorePaths) ? ignorePaths.filter(Boolean) : [];
+  const isIgnored = (rel) => ignoreList.length > 0 && matchesAnyPattern(rel, ignoreList);
   const run = (args) =>
     spawnSync("git", args, {
       cwd,
@@ -634,6 +836,16 @@ function getGitDirtySnapshot(cwd) {
   const status = run(["status", "--porcelain"]);
   if (status.error || status.status !== 0) return null;
 
+  let statusOut = status.stdout || "";
+  if (ignoreList.length > 0 && statusOut) {
+    const rawLines = statusOut.split(/\r?\n/);
+    const keptLines = rawLines.filter((line) => {
+      if (!line.startsWith("?? ")) return true;
+      return !isIgnored(normalizeRelPath(line.slice(3)));
+    });
+    if (keptLines.length !== rawLines.length) statusOut = keptLines.join("\n");
+  }
+
   const diffWork = run(["diff"]);
   const diffStaged = run(["diff", "--cached"]);
   const diffHead = run(["diff", "HEAD"]);
@@ -641,7 +853,7 @@ function getGitDirtySnapshot(cwd) {
 
   const hash = crypto.createHash("sha256");
   hash.update("status\0");
-  hash.update(status.stdout || "");
+  hash.update(statusOut);
   hash.update("\0diff\0");
   hash.update(diffWork.stdout || "");
   hash.update("\0staged\0");
@@ -651,6 +863,7 @@ function getGitDirtySnapshot(cwd) {
   hash.update("\0untracked\0");
   const files = (untracked.status === 0 && untracked.stdout ? untracked.stdout.split("\0") : [])
     .filter(Boolean)
+    .filter((rel) => !isIgnored(normalizeRelPath(rel)))
     .sort();
   for (const rel of files) {
     let size = -1;
@@ -865,6 +1078,37 @@ function main() {
     presetPath: opts.presets,
   });
 
+  if (
+    opts.batch ||
+    opts.batchResume ||
+    opts.batchStatus ||
+    opts.batchCheckConflicts ||
+    opts.batchCleanup
+  ) {
+    const orchestrate = require("./orchestrate.js");
+    const ctx = { cfg, loadedFrom, workDir };
+    let invocation;
+    try {
+      if (opts.batch) invocation = () => orchestrate.runBatch(opts, ctx);
+      else if (opts.batchResume) invocation = () => orchestrate.resumeBatch(opts.batchResume, opts, ctx);
+      else if (opts.batchStatus) invocation = () => orchestrate.showBatchStatus(opts.batchStatus, opts, ctx);
+      else if (opts.batchCheckConflicts)
+        invocation = () => orchestrate.checkBatchConflicts(opts.batchCheckConflicts, opts, ctx);
+      else invocation = () => orchestrate.cleanupBatch(opts.batchCleanup, opts, ctx);
+    } catch (err) {
+      console.error(`批处理参数错误: ${err && err.message ? err.message : String(err)}`);
+      process.exit(1);
+    }
+    Promise.resolve()
+      .then(() => invocation())
+      .then((code) => process.exit(typeof code === "number" ? code : 0))
+      .catch((err) => {
+        console.error((err && err.stack) || String(err));
+        process.exit(1);
+      });
+    return;
+  }
+
   if (opts.doctor) {
     runDoctor(cfg, loadedFrom);
     process.exit(0);
@@ -880,7 +1124,8 @@ function main() {
   const lanes = cfg.lanes || {};
   if (!opts.lane || !lanes[opts.lane] || !opts.spec) {
     console.error(
-      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--preset <定位包路径>] [--trust] [--no-auto-trust] [--dry-run] [--list-lanes] [--doctor]\n" +
+      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--writable-paths <globs>] [--ignore-paths <globs>] [--post-verify <cmd>] [--preset <定位包路径>] [--trust] [--no-auto-trust] [--dry-run] [--list-lanes] [--doctor]\n" +
+        "        批处理: [--batch <manifest>] [--batch-resume <runId>] [--batch-status <runId>] [--batch-check-conflicts <runId>] [--batch-cleanup <runId>] [--allow-dirty-base] [--force]\n" +
         `可用泳道: ${Object.keys(lanes).join(", ")}`
     );
     process.exit(1);
@@ -939,6 +1184,8 @@ function main() {
 
   const primaryModel = `${queue[0].cli}:${queue[0].model}`;
   const attempts = [];
+  const writablePaths = Array.isArray(opts.writablePaths) ? opts.writablePaths : [];
+  const ignorePaths = Array.isArray(opts.ignorePaths) ? opts.ignorePaths : [];
 
   for (let i = 0; i < queue.length; i++) {
     const candidate = queue[i];
@@ -979,7 +1226,9 @@ function main() {
       }
     }
 
-    const beforeDirty = getGitDirtySnapshot(workDir);
+    const beforeDirty = getGitDirtySnapshot(workDir, ignorePaths);
+    const beforeStates =
+      writablePaths.length > 0 ? snapshotChangedFileStates(workDir, ignorePaths) : null;
     const spawnSpec = resolveSpawnSpec(cmd, args);
     const timeoutMs = (laneCfg.timeoutMinutes || cfg.timeoutMinutes || 30) * 60 * 1000;
     const res = spawnSync(spawnSpec.cmd, spawnSpec.args, {
@@ -1002,15 +1251,64 @@ function main() {
 
     const combined = `${res.error?.message || ""}\n${res.stdout || ""}\n${res.stderr || ""}`;
     const customRe = adapter.quotaErrorRegex ? new RegExp(adapter.quotaErrorRegex, "i") : null;
-    const afterDirty = getGitDirtySnapshot(workDir);
+    const afterDirty = getGitDirtySnapshot(workDir, ignorePaths);
     const pseudoNoFilesModified = beforeDirty === null || beforeDirty === afterDirty;
     const pseudoSuccess = isPseudoSuccessError(res, adapter, pseudoNoFilesModified);
     const noFilesModified = beforeDirty !== null && beforeDirty === afterDirty;
 
     if (res.status === 0 && !pseudoSuccess) {
+      if (writablePaths.length > 0) {
+        const scopeRes = auditWritableScope(workDir, writablePaths, {
+          ignorePaths,
+          beforeStates,
+        });
+        if (!scopeRes.ok) {
+          console.error(
+            `[Dispatch Scope Violation] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}`
+          );
+          attempts.push({
+            cli: candidate.cli,
+            logicalModel,
+            model: candidate.model,
+            status: 26,
+            durationSec,
+            cooldownKey: null,
+            scopeViolation: true,
+            violations: scopeRes.violations,
+          });
+          appendMetric(metricsFile, {
+            ts: new Date().toISOString(),
+            lane: opts.lane,
+            profile: profileName,
+            primary: primaryModel,
+            executedBy: key,
+            effort,
+            context,
+            fallbackCount: i,
+            durationSec,
+            status: 26,
+            scopeViolation: true,
+            violations: scopeRes.violations,
+            attempts,
+          });
+          console.error(
+            `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}`
+          );
+          process.exit(26);
+        }
+      }
       let verifyOk = true;
+      const verifyCommands = [];
       if (!opts.skipHooks && cfg.hooks && cfg.hooks.postVerify) {
-        verifyOk = runHooks(cfg.hooks.postVerify, workDir, "postVerify");
+        const cfgVerify = cfg.hooks.postVerify;
+        if (Array.isArray(cfgVerify)) verifyCommands.push(...cfgVerify);
+        else verifyCommands.push(cfgVerify);
+      }
+      if (Array.isArray(opts.postVerify) && opts.postVerify.length > 0) {
+        verifyCommands.push(...opts.postVerify);
+      }
+      if (verifyCommands.length > 0) {
+        verifyOk = runHooks(verifyCommands, workDir, "postVerify");
       }
       attempts.push({
         cli: candidate.cli,
@@ -1114,10 +1412,6 @@ function main() {
   }
 }
 
-if (require.main === module) {
-  main();
-}
-
 module.exports = {
   deepMerge,
   resolveExtendsPath,
@@ -1142,4 +1436,16 @@ module.exports = {
   getGitDirtySnapshot,
   isPseudoSuccessError,
   runTrustCommand,
+  normalizeRelPath,
+  globToRegExp,
+  matchesPathPattern,
+  matchesAnyPattern,
+  DEFAULT_IGNORED_BUILD_PATHS,
+  collectGitChangedFiles,
+  snapshotChangedFileStates,
+  auditWritableScope,
 };
+
+if (require.main === module) {
+  main();
+}

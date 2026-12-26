@@ -14,8 +14,8 @@ const BUILTIN_IDS = new Set([
   "codex",
   "gemini",
 ]);
-const SUPPORTED_FORMATS = ["json-array", "json-map", "json-nested-bool"];
-const PATH_STYLES = ["native", "posix", "posix-upper-drive"];
+const SUPPORTED_FORMATS = ["json-array", "json-map", "json-nested-bool", "json-project-record"];
+const PATH_STYLES = ["native", "posix", "posix-upper-drive", "native-lower-win32"];
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -163,6 +163,11 @@ function normalizeTrustPath(dirPath, style = "native") {
     let s = resolved.replace(/\\/g, "/");
     if (/^[a-z]:/.test(s)) s = s[0].toUpperCase() + s.slice(1);
     return s;
+  }
+  if (style === "native-lower-win32") {
+    return /^[A-Za-z]:[\\/]/.test(resolved) || process.platform === "win32"
+      ? resolved.toLowerCase()
+      : resolved;
   }
   return resolved;
 }
@@ -523,6 +528,104 @@ function createJsonNestedBoolDriver({
   return withDriverLock(driver);
 }
 
+function createJsonProjectRecordDriver({
+  id,
+  label,
+  configPath,
+  keyPath,
+  pathStyle,
+  version,
+  source,
+}) {
+  const projectKeyPath =
+    Array.isArray(keyPath) && keyPath.length > 0 ? keyPath.slice() : ["projects"];
+  const trustSource = source || "flag";
+
+  function getContainer(data) {
+    if (projectKeyPath.length === 0) return data;
+    const val = getByPath(data, projectKeyPath);
+    return isPlainObject(val) ? val : null;
+  }
+
+  function ensureContainer(data) {
+    if (projectKeyPath.length === 0) return data;
+    return ensureByPath(data, projectKeyPath);
+  }
+
+  const driver = {
+    id,
+    label,
+    format: "json-project-record",
+    pathStyle,
+    keyPath: projectKeyPath,
+    configPath,
+    inspect(filePath, targetDir) {
+      const res = readJsonObject(filePath);
+      if (res.error) {
+        return { ...emptyInspect(), error: res.error };
+      }
+      if (!res.exists) return emptyInspect();
+      const container = getContainer(res.data);
+      if (!container) return emptyInspect();
+      let exact = false;
+      for (const [key, val] of Object.entries(container)) {
+        if (!pathsEqual(key, targetDir)) continue;
+        if (
+          isPlainObject(val) &&
+          typeof val.trustedAt === "string" &&
+          val.trustedAt.length > 0
+        ) {
+          exact = true;
+          break;
+        }
+      }
+      return {
+        trusted: exact,
+        exactTrusted: exact,
+        inheritedFrom: null,
+        error: null,
+      };
+    },
+    apply(filePath, targetDir) {
+      const res = readJsonObject(filePath);
+      if (res.error) throw new Error(res.error);
+      const data = res.exists && isPlainObject(res.data) ? res.data : {};
+      if (Number.isInteger(version) && data.version !== version) {
+        data.version = version;
+      }
+      const container = ensureContainer(data);
+      let existingKey = null;
+      for (const key of Object.keys(container)) {
+        if (pathsEqual(key, targetDir)) {
+          existingKey = key;
+          break;
+        }
+      }
+      const formatted = normalizeTrustPath(targetDir, pathStyle);
+      container[existingKey || formatted] = {
+        trustedAt: new Date().toISOString(),
+        source: trustSource,
+      };
+      writeJsonAtomic(filePath, data);
+    },
+    remove(filePath, targetDir) {
+      const res = readJsonObject(filePath);
+      if (res.error) throw new Error(res.error);
+      if (!res.exists) return;
+      const container = getContainer(res.data);
+      if (!container) return;
+      let changed = false;
+      for (const key of Object.keys(container)) {
+        if (!pathsEqual(key, targetDir)) continue;
+        delete container[key];
+        changed = true;
+      }
+      if (changed) writeJsonAtomic(filePath, res.data);
+    },
+  };
+  return withDriverLock(driver);
+}
+
 // ---------------------------------------------------------------------------
 // Codex TOML driver
 // ---------------------------------------------------------------------------
@@ -829,6 +932,13 @@ function isValidCustomTrust(trust) {
   }
   if (trust.boolKey !== undefined && typeof trust.boolKey !== "string") return false;
   if (trust.value !== undefined && typeof trust.value !== "string") return false;
+  if (trust.version !== undefined && !Number.isInteger(trust.version)) return false;
+  if (
+    trust.source !== undefined &&
+    (typeof trust.source !== "string" || trust.source.trim().length === 0)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -864,6 +974,21 @@ function createCustomDriver(cliId, adapter, homeDir) {
       keyPath,
       pathStyle,
       value: trust.value || "TRUST_FOLDER",
+    });
+  }
+  if (trust.format === "json-project-record") {
+    const keyPath =
+      Array.isArray(trust.keyPath) && trust.keyPath.length > 0
+        ? trust.keyPath.slice()
+        : ["projects"];
+    return createJsonProjectRecordDriver({
+      id: cliId,
+      label,
+      configPath,
+      keyPath,
+      pathStyle,
+      version: trust.version,
+      source: trust.source,
     });
   }
   const keyPath = Array.isArray(trust.keyPath) ? trust.keyPath.slice() : ["projects"];

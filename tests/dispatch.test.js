@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, spawn } = require("node:child_process");
 
 const {
   deepMerge,
@@ -31,6 +31,14 @@ const {
   getGitDirtySnapshot,
   isPseudoSuccessError,
   runTrustCommand,
+  normalizeRelPath,
+  globToRegExp,
+  matchesPathPattern,
+  matchesAnyPattern,
+  DEFAULT_IGNORED_BUILD_PATHS,
+  collectGitChangedFiles,
+  snapshotChangedFileStates,
+  auditWritableScope,
 } = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
 
 const frameworkCfg = JSON.parse(
@@ -1458,4 +1466,551 @@ test("T15 isPseudoSuccessError detects codex turn.failed and agy ERROR/authentic
     ),
     false
   );
+});
+
+test("T21 clampEffortToSupported recognizes off for CommandCode supportedEfforts", () => {
+  assert.equal(clampEffortToSupported("medium", ["off", "low", "high", "max"]), "low");
+  assert.equal(clampEffortToSupported("xhigh", ["off", "low", "high", "max"]), "high");
+  assert.equal(clampEffortToSupported("low", ["off", "high"]), "off");
+  assert.equal(clampEffortToSupported("off", ["off", "low", "high", "max"]), "off");
+});
+
+test("T21 buildAdapterCommand renders CommandCode template and pseudo-success catches its errors", () => {
+  const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
+  const profile = { downgradeEffort: false, capContext: "" };
+  const vars = { prompt: "RUN_COMMANDCODE", workDir: "/repo/wt", maxTurns: 30 };
+  const candidate = {
+    cli: "commandcode",
+    model: "deepseek/deepseek-v4.1-flash",
+    tier: "high",
+    reasoningEffort: "medium",
+    supportedEfforts: ["off", "low", "high", "max"],
+  };
+  const built = buildAdapterCommand(
+    candidate,
+    ADAPTER_PRESETS.commandcode,
+    vars,
+    { attachments: [] },
+    profile
+  );
+  assert.equal(built.cmd, "commandcode");
+  assert.equal(built.effort, "low");
+  assert.deepEqual(built.args, [
+    "-p",
+    "RUN_COMMANDCODE",
+    "--model",
+    "deepseek/deepseek-v4.1-flash",
+    "--yolo",
+    "-t",
+    "--max-turns",
+    "30",
+    "--output-format",
+    "json",
+    "--no-session",
+    "--skip-onboarding",
+    "--no-auto-update",
+    "--effort",
+    "low",
+  ]);
+
+  for (const stdout of [
+    "Authentication failed",
+    '{"type":"result","subtype":"error","error":"boom"}',
+    '{"type":"event","event":{"type":"run_error","message":"boom"}}',
+    'unknown model "missing/model"',
+  ]) {
+    assert.equal(
+      isPseudoSuccessError(
+        { status: 0, stdout, stderr: "" },
+        ADAPTER_PRESETS.commandcode,
+        true
+      ),
+      true,
+      `expected pseudo-success for ${stdout}`
+    );
+  }
+  assert.equal(
+    isPseudoSuccessError(
+      {
+        status: 0,
+        stdout:
+          'Reasoning effort set to low for DeepSeek V4.1 Flash (latest).\n' +
+          '{"type":"result","subtype":"success","finalText":"OK"}',
+        stderr: "",
+      },
+      ADAPTER_PRESETS.commandcode,
+      true
+    ),
+    false
+  );
+});
+
+test("T18 parseArgs parses --writable-paths, --ignore-paths, --post-verify and rejects missing values", () => {
+  const args = parseArgs([
+    "--writable-paths",
+    "src/pkg_a, src/pkg_b",
+    "--writable-paths",
+    "src/pkg_b,tests/**",
+    "--ignore-paths",
+    "build/**,install/**",
+    "--ignore-paths",
+    "**/__pycache__/**",
+    "--post-verify",
+    "node a.js",
+    "--post-verify",
+    "node b.js",
+  ]);
+  assert.deepEqual(args.writablePaths, ["src/pkg_a", "src/pkg_b", "tests/**"]);
+  assert.deepEqual(args.ignorePaths, ["build/**", "install/**", "**/__pycache__/**"]);
+  assert.deepEqual(args.postVerify, ["node a.js", "node b.js"]);
+  assert.throws(() => parseArgs(["--writable-paths"]), /参数 --writable-paths 缺少值/);
+  assert.throws(
+    () => parseArgs(["--writable-paths", "--lane", "main"]),
+    /参数 --writable-paths 缺少值/
+  );
+  assert.throws(() => parseArgs(["--writable-paths", " , "]), /参数 --writable-paths 缺少值/);
+  assert.throws(() => parseArgs(["--ignore-paths"]), /参数 --ignore-paths 缺少值/);
+  assert.throws(
+    () => parseArgs(["--ignore-paths", "--lane", "main"]),
+    /参数 --ignore-paths 缺少值/
+  );
+  assert.throws(() => parseArgs(["--post-verify"]), /参数 --post-verify 缺少值/);
+});
+
+test("T18 normalizeRelPath, globToRegExp and matchesPathPattern cover globs and Windows paths", () => {
+  assert.equal(normalizeRelPath(".\\src\\\\pkg_a\\node.py"), "src/pkg_a/node.py");
+  assert.equal(normalizeRelPath("././a//b/"), "a/b");
+  assert.equal(normalizeRelPath("src/pkg_a/"), "src/pkg_a");
+
+  const re1 = globToRegExp("src/**");
+  assert.ok(re1.test("src/a.cpp"));
+  assert.ok(re1.test("src/a/b/c.py"));
+
+  const re2 = globToRegExp("**/__pycache__/**");
+  assert.ok(re2.test("__pycache__/x.pyc"));
+  assert.ok(re2.test("pkg/sub/__pycache__/x.pyc"));
+
+  const re3 = globToRegExp("**/*.pyc");
+  assert.ok(re3.test("a.pyc"));
+  assert.ok(re3.test("a/b.pyc"));
+  assert.equal(re3.test("a/b.py"), false);
+
+  const reQ = globToRegExp("src/pkg_?/file+.txt");
+  assert.ok(reQ.test("src/pkg_a/file+.txt"));
+  assert.equal(reQ.test("src/pkg_ab/file+.txt"), false);
+  assert.equal(reQ.test("src/pkg_a/fileXtxt"), false);
+
+  const reMeta = globToRegExp("a/(b)/[c]/d+e^f$g|h{i}.js");
+  assert.ok(reMeta.test("a/(b)/[c]/d+e^f$g|h{i}.js"));
+  assert.equal(reMeta.test("a/b/c/d+e^f$g|h{i}.js"), false);
+
+  assert.ok(matchesPathPattern("src/pkg_a/node.py", "src/pkg_a"));
+  assert.equal(matchesPathPattern("src/pkg_ab/node.py", "src/pkg_a"), false);
+  assert.ok(matchesPathPattern("src\\pkg_a\\node.py", "src/pkg_a"));
+  assert.ok(matchesPathPattern("src/pkg_a/node.py", "src/**"));
+  assert.ok(matchesAnyPattern("build/a.o", DEFAULT_IGNORED_BUILD_PATHS));
+  assert.ok(matchesAnyPattern("src/pkg/__pycache__/x.pyc", DEFAULT_IGNORED_BUILD_PATHS));
+  assert.ok(matchesAnyPattern("compile_commands.json", DEFAULT_IGNORED_BUILD_PATHS));
+  assert.equal(matchesAnyPattern("src/pkg_a/node.py", DEFAULT_IGNORED_BUILD_PATHS), false);
+  assert.deepEqual(DEFAULT_IGNORED_BUILD_PATHS, [
+    "build/**",
+    "install/**",
+    "log/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    ".pytest_cache/**",
+    "compile_commands.json",
+  ]);
+});
+
+test("T18 saveCooldown preserves all keys under multi-process concurrent writes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-cooldown-conc-"));
+  const cooldownFile = path.join(dir, "cooldown.json");
+  const dispatchPath = path.resolve(
+    __dirname,
+    "../skills/multi-cli-agent-router/scripts/dispatch.js"
+  );
+  try {
+    const workers = 8;
+    const results = await Promise.all(
+      Array.from({ length: workers }, (_, idx) => {
+        return new Promise((resolve) => {
+          const child = spawn(
+            process.execPath,
+            [
+              "-e",
+              "require(process.argv[1]).saveCooldown(process.argv[2], process.argv[3], 60000)",
+              dispatchPath,
+              cooldownFile,
+              `cli:key-${idx}`,
+            ],
+            { stdio: ["ignore", "pipe", "pipe"] }
+          );
+          let stderr = "";
+          child.stderr.on("data", (d) => (stderr += d));
+          child.on("close", (code) => resolve({ code, stderr }));
+        });
+      })
+    );
+    for (const r of results) assert.equal(r.code, 0, r.stderr);
+    const parsed = JSON.parse(fs.readFileSync(cooldownFile, "utf8"));
+    for (let idx = 0; idx < workers; idx++) {
+      const exp = parsed[`cli:key-${idx}`];
+      assert.equal(typeof exp, "number", `missing key-${idx}`);
+      assert.ok(exp > Date.now(), `key-${idx} expiry must be in the future`);
+    }
+    assert.equal(fs.existsSync(`${cooldownFile}.lock`), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T18 collectGitChangedFiles, snapshotChangedFileStates and auditWritableScope handle real repos", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-scope-unit-"));
+  const git = (args) =>
+    spawnSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    });
+  try {
+    git(["init"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(dir, "base.txt"), "v1\n", "utf8");
+    git(["add", "base.txt"]);
+    git(["commit", "-m", "init"]);
+
+    fs.mkdirSync(path.join(dir, "notes"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "notes", "old.txt"), "old", "utf8");
+    fs.mkdirSync(path.join(dir, "build"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "build", "a.o"), "obj", "utf8");
+
+    const before = snapshotChangedFileStates(dir, ["build/**"]);
+    assert.ok(before instanceof Map);
+    assert.ok(before.has("notes/old.txt"));
+    assert.equal(before.has("build/a.o"), false);
+
+    const ignore = ["build/**", "**/__pycache__/**", "**/*.pyc"];
+    fs.mkdirSync(path.join(dir, "src", "pkg_a"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "src", "pkg", "__pycache__"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "pkg_a", "ok.py"), "print(1)\n", "utf8");
+    fs.writeFileSync(path.join(dir, "src", "pkg", "__pycache__", "x.pyc"), "pyc", "utf8");
+    fs.writeFileSync(path.join(dir, "src", "out.py"), "bad\n", "utf8");
+
+    const all = collectGitChangedFiles(dir);
+    assert.deepEqual(all, [
+      "build/a.o",
+      "notes/old.txt",
+      "src/out.py",
+      "src/pkg/__pycache__/x.pyc",
+      "src/pkg_a/ok.py",
+    ]);
+    assert.deepEqual(collectGitChangedFiles(dir, ignore), [
+      "notes/old.txt",
+      "src/out.py",
+      "src/pkg_a/ok.py",
+    ]);
+
+    const rawAudit = auditWritableScope(dir, ["src/pkg_a"], { ignorePaths: ignore });
+    assert.equal(rawAudit.ok, false);
+    assert.ok(rawAudit.ignoredFiles.includes("build/a.o"));
+    assert.ok(rawAudit.ignoredFiles.includes("src/pkg/__pycache__/x.pyc"));
+    assert.deepEqual(rawAudit.violations, ["notes/old.txt", "src/out.py"]);
+
+    const audit1 = auditWritableScope(dir, ["src/pkg_a"], {
+      ignorePaths: ignore,
+      beforeStates: before,
+    });
+    assert.equal(audit1.ok, false);
+    assert.deepEqual(audit1.auditedFiles, ["src/out.py", "src/pkg_a/ok.py"]);
+    assert.deepEqual(audit1.violations, ["src/out.py"]);
+
+    fs.writeFileSync(path.join(dir, "notes", "old.txt"), "changed", "utf8");
+    const audit2 = auditWritableScope(dir, ["src/pkg_a", "src/out.py"], {
+      ignorePaths: ignore,
+      beforeStates: before,
+    });
+    assert.equal(audit2.ok, false);
+    assert.deepEqual(audit2.violations, ["notes/old.txt"]);
+
+    assert.deepEqual(auditWritableScope(dir, [], {}), {
+      ok: true,
+      auditedFiles: [],
+      ignoredFiles: [],
+      violations: [],
+    });
+
+    const nogit = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-scope-nogit-"));
+    try {
+      assert.equal(collectGitChangedFiles(nogit), null);
+      assert.equal(snapshotChangedFileStates(nogit), null);
+      assert.equal(auditWritableScope(nogit, ["src/**"]).ok, true);
+    } finally {
+      fs.rmSync(nogit, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function initT18E2ERepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dispatch-t18-e2e-"));
+  const repo = path.join(root, "repo");
+  const aux = path.join(root, "aux");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(aux, { recursive: true });
+  const git = (args) =>
+    spawnSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+    });
+  git(["init"]);
+  git(["config", "user.email", "test@example.com"]);
+  git(["config", "user.name", "Test"]);
+  fs.writeFileSync(path.join(repo, "README.md"), "base\n", "utf8");
+  git(["add", "README.md"]);
+  git(["commit", "-m", "init"]);
+  return { root, repo, aux };
+}
+
+function makeT18FakeCli(aux, name, actions) {
+  const scriptPath = path.join(aux, `${name}.js`);
+  const lines = actions.map((a) => {
+    const absExpr = `path.resolve(process.cwd(), ${JSON.stringify(a.file)})`;
+    return `fs.mkdirSync(path.dirname(${absExpr}), { recursive: true }); fs.writeFileSync(${absExpr}, ${JSON.stringify(a.content || "x")}, "utf8");`;
+  });
+  fs.writeFileSync(
+    scriptPath,
+    `"use strict";\nconst fs = require("node:fs");\nconst path = require("node:path");\n${lines.join("\n")}\nprocess.exit(0);\n`,
+    "utf8"
+  );
+  return scriptPath;
+}
+
+function writeT18Config(aux, adapterSpecs, hooks = {}) {
+  const adapters = {};
+  for (const spec of adapterSpecs) {
+    adapters[spec.cli] = {
+      bin: process.execPath,
+      baseArgs: [spec.scriptPath],
+      effortFlag: "",
+      contextFlag: "",
+      attachFlag: "",
+      positionalPrompt: false,
+      models: {
+        [spec.model]: { tier: "low", reasoningEffort: "low", contextWindow: "200k" },
+      },
+    };
+  }
+  const configPath = path.join(aux, "router.config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify(
+      {
+        adapters,
+        lanes: {
+          main: {
+            maxTurns: 10,
+            candidates: adapterSpecs.map((s) => ({ cli: s.cli, model: s.model })),
+          },
+        },
+        hooks: { preDispatch: [], postVerify: hooks.postVerify || [] },
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+  return configPath;
+}
+
+function runT18Dispatch(repo, aux, configPath, extraArgs = []) {
+  const specPath = path.join(aux, "T18-spec.md");
+  if (!fs.existsSync(specPath)) fs.writeFileSync(specPath, "# spec\n", "utf8");
+  const dispatchPath = path.resolve(
+    __dirname,
+    "../skills/multi-cli-agent-router/scripts/dispatch.js"
+  );
+  const res = spawnSync(
+    process.execPath,
+    [
+      dispatchPath,
+      "--lane",
+      "main",
+      "--spec",
+      specPath,
+      "--dir",
+      repo,
+      "--config",
+      configPath,
+      "--no-cooldown",
+      "--no-auto-trust",
+      ...extraArgs,
+    ],
+    {
+      cwd: repo,
+      encoding: "utf8",
+      shell: false,
+      env: { ...process.env, USERPROFILE: aux, HOME: aux },
+    }
+  );
+  return { status: res.status, stdout: res.stdout || "", stderr: res.stderr || "" };
+}
+
+test("T18 E2E CLI: legal edits within --writable-paths exit 0", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const script = makeT18FakeCli(aux, "fake-ok", [
+      { file: "src/pkg_a/node.py", content: "ok\n" },
+    ]);
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    const res = runT18Dispatch(repo, aux, cfg, ["--writable-paths", "src/pkg_a,src/pkg_b"]);
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+    assert.ok(fs.existsSync(path.join(repo, "src", "pkg_a", "node.py")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T18 E2E CLI: out-of-scope edit exits 26 without falling back to next candidate", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const first = makeT18FakeCli(aux, "fake-violation", [
+      { file: "src/pkg_b/node.py", content: "bad\n" },
+    ]);
+    const second = makeT18FakeCli(aux, "fake-second", [
+      { file: "second-ran.txt", content: "ran\n" },
+    ]);
+    const cfg = writeT18Config(aux, [
+      { cli: "fake1", model: "m1", scriptPath: first },
+      { cli: "fake2", model: "m2", scriptPath: second },
+    ]);
+    const res = runT18Dispatch(repo, aux, cfg, ["--writable-paths", "src/pkg_a"]);
+    assert.equal(res.status, 26, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Scope Violation\] 检测到越界修改/);
+    assert.match(res.stderr, /src\/pkg_b\/node\.py/);
+    assert.match(res.stderr, /\[Dispatch Summary\] SCOPE_VIOLATION \(exit=26\)/);
+    assert.equal(fs.existsSync(path.join(repo, "second-ran.txt")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T18 E2E CLI: --ignore-paths ignores build artifacts and pycache", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const script = makeT18FakeCli(aux, "fake-ignore", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+      { file: "build/a.o", content: "obj\n" },
+      { file: "src/pkg/__pycache__/x.pyc", content: "pyc\n" },
+    ]);
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    const res = runT18Dispatch(repo, aux, cfg, [
+      "--writable-paths",
+      "src/pkg_a",
+      "--ignore-paths",
+      "build/**,**/__pycache__/**,**/*.pyc",
+    ]);
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+    assert.ok(fs.existsSync(path.join(repo, "build", "a.o")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T18 E2E CLI: pre-existing unrelated dirty files are ignored, tampering them is flagged", () => {
+  const clean = initT18E2ERepo();
+  try {
+    fs.mkdirSync(path.join(clean.repo, "notes"), { recursive: true });
+    fs.writeFileSync(path.join(clean.repo, "notes", "dirty.txt"), "preexisting\n", "utf8");
+    const script = makeT18FakeCli(clean.aux, "fake-legal", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+    ]);
+    const cfg = writeT18Config(clean.aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    const res = runT18Dispatch(clean.repo, clean.aux, cfg, ["--writable-paths", "src/pkg_a"]);
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+  } finally {
+    fs.rmSync(clean.root, { recursive: true, force: true });
+  }
+
+  const tamper = initT18E2ERepo();
+  try {
+    fs.mkdirSync(path.join(tamper.repo, "notes"), { recursive: true });
+    fs.writeFileSync(path.join(tamper.repo, "notes", "dirty.txt"), "preexisting\n", "utf8");
+    const script = makeT18FakeCli(tamper.aux, "fake-tamper", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+      { file: "notes/dirty.txt", content: "tampered\n" },
+    ]);
+    const cfg = writeT18Config(tamper.aux, [
+      { cli: "fake1", model: "m1", scriptPath: script },
+    ]);
+    const res = runT18Dispatch(tamper.repo, tamper.aux, cfg, ["--writable-paths", "src/pkg_a"]);
+    assert.equal(res.status, 26, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /notes\/dirty\.txt/);
+  } finally {
+    fs.rmSync(tamper.root, { recursive: true, force: true });
+  }
+});
+
+test("T18 E2E CLI: --post-verify success exits 0, failure exits 24, and works with --skip-hooks", () => {
+  const quote = (p) => `"${p}"`;
+  const runCase = ({ extraArgs, hookFail = false, expectedStatus, expectPattern }) => {
+    const { root, repo, aux } = initT18E2ERepo();
+    try {
+      const script = makeT18FakeCli(aux, "fake-verify", [
+        { file: "src/pkg_a/ok.py", content: "ok\n" },
+      ]);
+      const passScript = path.join(aux, "verify-pass.js");
+      const failScript = path.join(aux, "verify-fail.js");
+      fs.writeFileSync(passScript, "process.exit(0);\n", "utf8");
+      fs.writeFileSync(failScript, "process.exit(3);\n", "utf8");
+      const passCmd = `${quote(process.execPath)} ${quote(passScript)}`;
+      const failCmd = `${quote(process.execPath)} ${quote(failScript)}`;
+      const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }], {
+        postVerify: hookFail ? [failCmd] : [],
+      });
+      const args = [
+        "--writable-paths",
+        "src/pkg_a",
+        ...extraArgs({ passCmd, failCmd }),
+      ];
+      const res = runT18Dispatch(repo, aux, cfg, args);
+      assert.equal(res.status, expectedStatus, `stdout=${res.stdout}\nstderr=${res.stderr}`);
+      if (expectPattern) assert.match(res.stderr, expectPattern);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  runCase({
+    extraArgs: ({ passCmd }) => ["--post-verify", passCmd],
+    expectedStatus: 0,
+    expectPattern: /\[Dispatch Summary\] SUCCESS/,
+  });
+  runCase({
+    extraArgs: ({ failCmd }) => ["--post-verify", failCmd],
+    expectedStatus: 24,
+    expectPattern: /\[Dispatch Summary\] VERIFY_FAILED \(exit=24\)/,
+  });
+  runCase({
+    extraArgs: ({ failCmd }) => ["--skip-hooks", "--post-verify", failCmd],
+    expectedStatus: 24,
+    expectPattern: /\[Dispatch Summary\] VERIFY_FAILED \(exit=24\)/,
+  });
+  runCase({
+    hookFail: true,
+    extraArgs: () => [],
+    expectedStatus: 24,
+    expectPattern: /\[Dispatch Summary\] VERIFY_FAILED \(exit=24\)/,
+  });
+  runCase({
+    hookFail: true,
+    extraArgs: () => ["--skip-hooks"],
+    expectedStatus: 0,
+    expectPattern: /\[Dispatch Summary\] SUCCESS/,
+  });
 });
