@@ -2580,7 +2580,7 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       .slice(previewIdx)
       .join("\n");
     assert.ok(
-      previewPart.includes("deepseek-flash-1214 (+2): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash → ③ qodercn:DeepSeek-Flash"),
+      previewPart.includes("deepseek-flash-1214 (+3): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash → ③ qodercn:DeepSeek-Flash → ④ doubao"),
       `main deepseek expansion missing: ${previewPart}`
     );
     const mainWideOut = stripAnsi(
@@ -2595,11 +2595,15 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       .slice(mainWideOut.split("\n").findIndex((l) => l.includes("Preview")))
       .join("\n");
     assert.ok(
+      mainWidePreview.includes("deepseek-flash-1214 (+3): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash → ③ qodercn:DeepSeek-Flash → ④ doubao:person-deepseek-v4-1-flash-261017"),
+      `main wide deepseek-flash-1214 multi-platform expansion missing: ${mainWidePreview}`
+    );
+    assert.ok(
       mainWidePreview.includes("kimi-k3.2-flash (+1): ① codebuddy:kimi-k3.2-flash → ② doubao:person-kimi-k3-2-flash"),
       `main kimi-k3.2-flash multi-platform expansion missing: ${mainWidePreview}`
     );
 
-    // algo-opt lane: verify deepseek-flash-1017 multi-platform expansion (codearts -> doubao)
+    // algo-opt lane: deepseek-flash-1214 expands across 4 CLIs including doubao, while single-platform deepseek-flash-1017 (codearts only) is not expanded
     state.selLane = laneIdx("algo-opt");
     const algoWideOut = stripAnsi(
       renderScreen(state, 160, 45, {
@@ -2613,8 +2617,13 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       .slice(algoWideOut.split("\n").findIndex((l) => l.includes("Preview")))
       .join("\n");
     assert.ok(
-      algoWidePreview.includes("deepseek-flash-1017 (+1): ① codearts:huaweicloud-maas/deepseek-v4.1-flash-1017 → ② doubao:person-deepseek-v4-1-flash-261017"),
-      `algo-opt deepseek-flash-1017 multi-platform expansion missing: ${algoWidePreview}`
+      algoWidePreview.includes("deepseek-flash-1214 (+3): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash → ③ qodercn:DeepSeek-Flash → ④ doubao:person-deepseek-v4-1-flash-261017"),
+      `algo-opt deepseek-flash-1214 multi-platform expansion missing: ${algoWidePreview}`
+    );
+    assert.equal(
+      algoWidePreview.includes("deepseek-flash-1017"),
+      false,
+      `single-platform codearts deepseek-flash-1017 must not be expanded: ${algoWidePreview}`
     );
 
     // heavy-alt lane: single-platform codebuddy:kimi-k3.1-pro must not be expanded

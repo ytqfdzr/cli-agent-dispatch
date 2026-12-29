@@ -149,12 +149,13 @@ export CODEARTS_CLI_SK="your-sk"
 
 - 使用 `doubao model list --json` 查询当前账号真实模型 ID 与每个模型严格允许的 `efforts` 列表；严禁凭直觉猜测模型 ID。
 - Doubao CLI 会对 `--effort` 做分模型强校验：传入模型不支持的档位会直接 exit=2 报错 `此模型不支持所选的推理强度。 可用强度：low, high, max。`（例如给 `person-glm-5-3-flash-261111` 传 `medium`）。
-- 默认定位包 `adapters.doubao.models` 已内置 8 个真实模型映射及各自 `supportedEfforts`：
+- 默认定位包 `adapters.doubao.models` 已内置 9 个真实模型映射及各自 `supportedEfforts`：
   - `qwen3.8-flash` → `person-qwen3-8-flash`（low/high/xhigh）
-  - `deepseek-flash-1017` → `person-deepseek-v4-1-flash-261017`（low/medium/high/xhigh/max）
+  - `deepseek-flash-1214` → `person-deepseek-v4-1-flash-261017`（low/medium/high/xhigh/max；豆包后端已沿用该 ID 原地更新为 1214 版本）
   - `minimax-m4` → `person-minimax-m4`（low/medium/high/xhigh/max）
   - `step-5` → `person-step-5`（low/medium/high/xhigh/max）
   - `qwen4-max` → `person-qwen4-max`（low/high/xhigh）
+  - `kimi-k3.2-flash` → `person-kimi-k3-2-flash`（low/high/max）
   - `kimi-k3.1-pro` → `person-kimi-k3-1-pro-261111`（low/medium/high/xhigh/max）
   - `glm-5.3-flash` → `person-glm-5-3-flash-261111`（low/high/max）
   - `mimo-v2.6-pro` → `person-mimo-v2-6-pro`（low/medium/high）

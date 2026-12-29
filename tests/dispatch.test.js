@@ -1047,10 +1047,10 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
       "codebuddy",
       "qodercn",
       "doubao",
+      "doubao",
       "qodercn",
       "doubao",
       "codearts",
-      "doubao",
     ]
   );
   assert.equal(queue[0].model, "DeepSeek-Flash");
@@ -1150,8 +1150,8 @@ test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
     "codebuddy",
     "qodercn",
     "doubao",
-    "codearts",
     "doubao",
+    "codearts",
   ]);
   assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.ok(queue.every((c) => c.logicalModel !== "minimax-m4"));
@@ -1259,7 +1259,8 @@ test("T13 buildAdapterCommand, drain-doubao, attachments filter, and pseudo-succ
     {}
   );
   assert.equal(doubaoMain[0].cli, "doubao");
-  assert.equal(doubaoMain[0].model, "person-kimi-k3-2-flash");
+  assert.equal(doubaoMain[0].logicalModel, "deepseek-flash-1214");
+  assert.equal(doubaoMain[0].model, "person-deepseek-v4-1-flash-261017");
 
   const cmd = buildAdapterCommand(
     doubaoMain[0],
@@ -1275,7 +1276,7 @@ test("T13 buildAdapterCommand, drain-doubao, attachments filter, and pseudo-succ
     "-p",
     "RUN_DOUBAO",
     "--model",
-    "person-kimi-k3-2-flash",
+    "person-deepseek-v4-1-flash-261017",
     "--permission-mode",
     "always_allow",
     "--output-format",

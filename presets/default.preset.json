@@ -367,7 +367,7 @@
           "id": "person-qwen3-8-flash",
           "supportedEfforts": ["low", "high", "xhigh"]
         },
-        "deepseek-flash-1017": {
+        "deepseek-flash-1214": {
           "id": "person-deepseek-v4-1-flash-261017",
           "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
         },
