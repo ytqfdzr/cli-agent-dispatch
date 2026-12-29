@@ -245,7 +245,6 @@ function makeViews() {
         { key: "codearts", label: "Huawei CodeArts", bin: "codearts" },
         { key: "claude", label: "Claude Code", bin: "claude" },
         { key: "codex", label: "Codex CLI", bin: "codex" },
-        { key: "gemini", label: "Gemini CLI", bin: "gemini" },
         { key: "custom", label: "自定义 CLI", labelKey: "preset.custom.label", bin: "custom-cli" },
       ],
       focusIndex: 1,
@@ -809,5 +808,64 @@ test("T8b: createInitialState resolves lang priority from options, env, config a
     );
   } finally {
     cleanupDirs(dirs);
+  }
+});
+
+test("T24 offload policy strings, badge, form and validation messages have no CJK leak in en", () => {
+  const keys = [
+    "hint.offloadPolicy",
+    "help.offloadPolicy",
+    "profiles.offloadBadge",
+    "form.title.offloadPolicy",
+    "form.field.offloadLineThreshold",
+    "form.field.scoutReadLinesThreshold",
+    "form.field.scoutReadFilesThreshold",
+    "err.offloadLineThresholdInvalid",
+    "err.scoutReadLinesInvalid",
+    "err.scoutReadFilesInvalid",
+    "status.offloadPolicySaved",
+  ];
+  for (const key of keys) {
+    assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES.zh, key), `zh ${key}`);
+    assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES.en, key), `en ${key}`);
+    assert.equal(CJK_RE.test(MESSAGES.en[key]), false, `en CJK in ${key}`);
+  }
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "t24-i18n-work-"));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "t24-i18n-home-"));
+  try {
+    const state = tui.createInitialState({
+      workDir,
+      homeDir,
+      cooldownFile: path.join(workDir, "cooldown.json"),
+    });
+    state.ui.lang = "en";
+    state.activePresets = ["/tmp/p.preset.json"];
+    state.presetCfg = { meta: { name: "p" } };
+    const profilesEn = stripAnsi(renderScreen({ ...state, activeTab: "profiles" }, 160, 45, { ...state.ui }));
+    assert.equal(profilesEn.match(CJK_RE), null);
+    assert.ok(profilesEn.includes("Offload>=500L Scout>=3000L/5F"));
+
+    tui.handleKeypress(state, "3", { name: "3" });
+    tui.handleKeypress(state, "o", { name: "o" });
+    assert.ok(state.modal && state.modal.purpose === "offload-policy");
+    assert.equal(CJK_RE.test(state.modal.title), false);
+    for (const field of state.modal.fields) {
+      assert.equal(CJK_RE.test(field.label), false, `label CJK: ${field.label}`);
+    }
+    state.modal.fields.find((f) => f.key === "offloadLineThreshold").value = "299";
+    tui.handleKeypress(state, "s", { name: "s", ctrl: true });
+    assert.ok(state.modal);
+    assert.equal(CJK_RE.test(state.modal.message), false, state.modal.message);
+    const modalOut = stripAnsi(renderScreen(state, 120, 30, { ...state.ui }));
+    assert.equal(modalOut.match(CJK_RE), null);
+
+    state.modal = null;
+    state.ui.lang = "zh";
+    const profilesZh = stripAnsi(renderScreen({ ...state, activeTab: "profiles" }, 160, 45, { ...state.ui }));
+    assert.ok(profilesZh.includes("外派>=500行 侦察>=3000行/5文件"));
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

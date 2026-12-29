@@ -757,7 +757,122 @@ function clearCooldown(cooldownFile, keyOrNull) {
   return data;
 }
 
+const MIN_OFFLOAD_LINE_THRESHOLD = 300;
+const DEFAULT_OFFLOAD_LINE_THRESHOLD = 500;
+const DEFAULT_SCOUT_READ_LINES = 3000;
+const DEFAULT_SCOUT_READ_FILES = 5;
+
+function isEmptyThresholdInput(value) {
+  return (
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" && value.trim() === "")
+  );
+}
+
+function parseStrictInteger(value) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!/^[+-]?\d+$/.test(text)) return null;
+    const parsed = Number(text);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function resolveDefaultThreshold(defaultCfg, key, fallback) {
+  if (defaultCfg && isPlainObject(defaultCfg)) {
+    const parsed = parseStrictInteger(defaultCfg[key]);
+    if (parsed !== null) return parsed;
+  }
+  return fallback;
+}
+
+function setOffloadLineThreshold(rawTarget, defaultCfg, value) {
+  if (!isPlainObject(rawTarget)) {
+    throw new Error("rawTarget 必须为 JSON 普通对象");
+  }
+  const defaultValue = resolveDefaultThreshold(
+    defaultCfg,
+    "offloadLineThreshold",
+    DEFAULT_OFFLOAD_LINE_THRESHOLD
+  );
+  if (isEmptyThresholdInput(value)) {
+    delete rawTarget.offloadLineThreshold;
+    pruneInPlace(rawTarget);
+    return rawTarget;
+  }
+  const parsed = parseStrictInteger(value);
+  if (parsed === null || parsed < MIN_OFFLOAD_LINE_THRESHOLD) {
+    throw new Error(
+      `offloadLineThreshold 必须为不小于 ${MIN_OFFLOAD_LINE_THRESHOLD} 的整数`
+    );
+  }
+  if (parsed === defaultValue) {
+    delete rawTarget.offloadLineThreshold;
+    pruneInPlace(rawTarget);
+  } else {
+    rawTarget.offloadLineThreshold = parsed;
+  }
+  return rawTarget;
+}
+
+function setScoutReadPolicy(rawTarget, defaultCfg, policy = {}) {
+  if (!isPlainObject(rawTarget)) {
+    throw new Error("rawTarget 必须为 JSON 普通对象");
+  }
+  const input = isPlainObject(policy) ? policy : {};
+  const defaultLines = resolveDefaultThreshold(
+    defaultCfg,
+    "scoutReadLinesThreshold",
+    DEFAULT_SCOUT_READ_LINES
+  );
+  const defaultFiles = resolveDefaultThreshold(
+    defaultCfg,
+    "scoutReadFilesThreshold",
+    DEFAULT_SCOUT_READ_FILES
+  );
+
+  let nextLines;
+  if (isEmptyThresholdInput(input.lines)) {
+    nextLines = null;
+  } else {
+    const parsedLines = parseStrictInteger(input.lines);
+    if (parsedLines === null || parsedLines < 100) {
+      throw new Error("scoutReadLinesThreshold 必须为不小于 100 的整数");
+    }
+    nextLines = parsedLines === defaultLines ? null : parsedLines;
+  }
+
+  let nextFiles;
+  if (isEmptyThresholdInput(input.files)) {
+    nextFiles = null;
+  } else {
+    const parsedFiles = parseStrictInteger(input.files);
+    if (parsedFiles === null || parsedFiles < 1) {
+      throw new Error("scoutReadFilesThreshold 必须为不小于 1 的整数");
+    }
+    nextFiles = parsedFiles === defaultFiles ? null : parsedFiles;
+  }
+
+  if (nextLines === null) delete rawTarget.scoutReadLinesThreshold;
+  else rawTarget.scoutReadLinesThreshold = nextLines;
+  if (nextFiles === null) delete rawTarget.scoutReadFilesThreshold;
+  else rawTarget.scoutReadFilesThreshold = nextFiles;
+  pruneInPlace(rawTarget);
+  return rawTarget;
+}
+
 module.exports = {
+  MIN_OFFLOAD_LINE_THRESHOLD,
+  DEFAULT_OFFLOAD_LINE_THRESHOLD,
+  DEFAULT_SCOUT_READ_LINES,
+  DEFAULT_SCOUT_READ_FILES,
+  setOffloadLineThreshold,
+  setScoutReadPolicy,
   DEFAULT_CONFIG_PATH,
   DEFAULT_COOLDOWN_FILE,
   resolveTargetConfigPath,

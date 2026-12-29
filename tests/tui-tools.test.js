@@ -852,7 +852,7 @@ function makeMockAdapter(script, extra = {}) {
 }
 
 test("ADAPTER_PRESETS exposes required presets and fields", () => {
-  for (const key of ["opencode", "qoder", "qodercn", "doubao", "claude", "codex", "gemini", "pi", "agy", "commandcode", "custom"]) {
+  for (const key of ["opencode", "qoder", "qodercn", "doubao", "claude", "codex", "pi", "commandcode", "custom"]) {
     const preset = ADAPTER_PRESETS[key];
     assert.ok(preset, `preset ${key} exists`);
     for (const field of [
@@ -3048,10 +3048,9 @@ test("T14 TUI openAdapterForm claude preset round-trips disallowedTools arg with
 });
 
 test(
-  "T15 codex/agy probe recognizes JSONL/envelope results and TUI form retains effortTemplate/trust",
+  "T15 codex probe recognizes JSONL results and TUI form retains effortTemplate",
   { timeout: 20000 },
   async () => {
-    const trustManager = require("../tools/lib/trust-manager.js");
     const tui = require("../tools/tui.js");
     const dir = makeTempDir("tui-t15-");
 
@@ -3069,22 +3068,6 @@ process.exit(0);
       "codex-fail.js",
       `
 console.log(JSON.stringify({ type: "turn.failed", error: { message: "boom" } }));
-process.exit(1);
-`
-    );
-    const agyOk = writeMockScript(
-      dir,
-      "agy-ok.js",
-      `
-console.log(JSON.stringify({ conversation_id: "c1", status: "SUCCESS", response: "quota info OK" }));
-process.exit(0);
-`
-    );
-    const agyFail = writeMockScript(
-      dir,
-      "agy-fail.js",
-      `
-console.log(JSON.stringify({ conversation_id: "", status: "ERROR", response: "", error: "invalid model selection" }));
 process.exit(1);
 `
     );
@@ -3107,24 +3090,7 @@ process.exit(1);
       assert.equal(codexWarn.status, "WARN");
       assert.equal(codexWarn.exitCode, 1);
 
-      // ② AGY JSON envelope
-      const agyPass = await probeAdapterHeadless(
-        "agy",
-        makeMockAdapter(agyOk, { quotaErrorRegex: ADAPTER_PRESETS.agy.quotaErrorRegex }),
-        "gemini-x",
-        { timeoutMs: 5000 }
-      );
-      assert.equal(agyPass.status, "PASS");
-      const agyWarn = await probeAdapterHeadless(
-        "agy",
-        makeMockAdapter(agyFail, { quotaErrorRegex: ADAPTER_PRESETS.agy.quotaErrorRegex }),
-        "gemini-x",
-        { timeoutMs: 5000 }
-      );
-      assert.equal(agyWarn.status, "WARN");
-      assert.equal(agyWarn.exitCode, 1);
-
-      // ③ TUI form retention
+      // ② TUI form retention
       const workDir = path.join(dir, "work");
       const homeDir = path.join(dir, "home");
       fs.mkdirSync(workDir, { recursive: true });
@@ -3138,20 +3104,6 @@ process.exit(1);
       tui.openAdapterForm(state, "codex", null, { isEdit: false });
       const codexBuilt = tui.buildAdapterFromForm(state.modal);
       assert.equal(codexBuilt.adapter.effortTemplate, "model_reasoning_effort={effort}");
-
-      tui.openAdapterForm(state, "agy", null, { isEdit: false });
-      const agyBuilt = tui.buildAdapterFromForm(state.modal);
-      assert.deepEqual(agyBuilt.adapter.trust, ADAPTER_PRESETS.agy.trust);
-      const entries = trustManager.buildTrustEntries(
-        { adapters: { agy: { bin: "agy", trust: agyBuilt.adapter.trust } } },
-        workDir,
-        homeDir
-      );
-      const agyEntry = entries.find((entry) => entry.id === "agy");
-      assert.ok(
-        agyEntry && agyEntry.supported,
-        "agy trust recognized as a supported json-array entry"
-      );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -3208,4 +3160,55 @@ test("probe retry restores adapter form modal with type=form instead of empty ge
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("T24 setOffloadLineThreshold and setScoutReadPolicy validate bounds and keep incremental config", () => {
+  const cs = require("../tools/lib/config-store.js");
+  assert.equal(cs.MIN_OFFLOAD_LINE_THRESHOLD, 300);
+  assert.equal(cs.DEFAULT_OFFLOAD_LINE_THRESHOLD, 500);
+  assert.equal(cs.DEFAULT_SCOUT_READ_LINES, 3000);
+  assert.equal(cs.DEFAULT_SCOUT_READ_FILES, 5);
+
+  const defaults = { offloadLineThreshold: 500, scoutReadLinesThreshold: 3000, scoutReadFilesThreshold: 5 };
+  const raw = {};
+  for (const bad of [299, 0, -10, 300.5, "299", "10.5", "abc", NaN, Infinity, true]) {
+    assert.throws(() => cs.setOffloadLineThreshold(raw, defaults, bad));
+  }
+  assert.deepEqual(raw, {});
+
+  cs.setOffloadLineThreshold(raw, defaults, 300);
+  assert.equal(raw.offloadLineThreshold, 300);
+  cs.setOffloadLineThreshold(raw, defaults, 800);
+  assert.equal(raw.offloadLineThreshold, 800);
+  cs.setOffloadLineThreshold(raw, defaults, 500);
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "offloadLineThreshold"), false);
+  cs.setOffloadLineThreshold(raw, defaults, 800);
+  cs.setOffloadLineThreshold(raw, defaults, "");
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "offloadLineThreshold"), false);
+  cs.setOffloadLineThreshold(raw, defaults, 700);
+  cs.setOffloadLineThreshold(raw, defaults, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "offloadLineThreshold"), false);
+
+  cs.setScoutReadPolicy(raw, defaults, { lines: 4000, files: 7 });
+  assert.equal(raw.scoutReadLinesThreshold, 4000);
+  assert.equal(raw.scoutReadFilesThreshold, 7);
+  for (const badLines of [99, 0, -1, 100.5, "abc"]) {
+    assert.throws(() => cs.setScoutReadPolicy(raw, defaults, { lines: badLines, files: 3 }));
+  }
+  for (const badFiles of [0, -2, 1.5, "abc"]) {
+    assert.throws(() => cs.setScoutReadPolicy(raw, defaults, { lines: 200, files: badFiles }));
+  }
+  assert.equal(raw.scoutReadLinesThreshold, 4000);
+  assert.equal(raw.scoutReadFilesThreshold, 7);
+
+  cs.setScoutReadPolicy(raw, defaults, { lines: 100, files: 1 });
+  assert.equal(raw.scoutReadLinesThreshold, 100);
+  assert.equal(raw.scoutReadFilesThreshold, 1);
+  cs.setScoutReadPolicy(raw, defaults, { lines: 3000, files: 5 });
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "scoutReadLinesThreshold"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "scoutReadFilesThreshold"), false);
+  cs.setScoutReadPolicy(raw, defaults, { lines: 2000, files: 3 });
+  cs.setScoutReadPolicy(raw, defaults, { lines: "", files: null });
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "scoutReadLinesThreshold"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "scoutReadFilesThreshold"), false);
 });

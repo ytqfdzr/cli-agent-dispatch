@@ -8,6 +8,7 @@ const {
   resolveTuning,
   getCooldownExpiry,
   resolveAdapterModel,
+  resolveOffloadPolicy,
 } = require("../../skills/multi-cli-agent-router/scripts/dispatch.js");
 
 const { getItemSource, getOrderedAdapterNames } = require("./config-store.js");
@@ -119,6 +120,7 @@ function getHelpEntries(p, t) {
         ["C", t("help.clearAll")],
         ["i", t("help.importPreset")],
         ["x", t("help.exportPreset")],
+        ["o", t("help.offloadPolicy")],
       ],
     },
     {
@@ -730,6 +732,7 @@ function footerHints(p, state, t) {
     ["C", t("hint.clearAll"), 4],
     ["i", t("hint.importPreset"), 3],
     ["x", t("hint.exportPreset"), 3],
+    ["o", t("hint.offloadPolicy"), 4],
     ["L", t("hint.lang"), 7],
     ["?", t("hint.help"), 100],
     ["q", t("hint.quit"), 100],
@@ -1348,8 +1351,21 @@ function renderProfiles(p, state, cfg, cols, contentRows, t) {
     presetLabel = t("profiles.noPreset");
   }
 
+  const offloadPolicy = resolveOffloadPolicy(cfg);
+  const activePresetLine = p.paint(
+    "title",
+    t("profiles.activePreset", { label: presetLabel })
+  );
+  const offloadBadge = p.paint(
+    "muted",
+    t("profiles.offloadBadge", {
+      offload: offloadPolicy.lineThreshold,
+      lines: offloadPolicy.scoutReadLinesThreshold,
+      files: offloadPolicy.scoutReadFilesThreshold,
+    })
+  );
   const out = [];
-  out.push(p.paint("title", t("profiles.activePreset", { label: presetLabel })));
+  out.push(joinLeftRight(activePresetLine, offloadBadge, cols));
   if (state.presetError) {
     out.push(p.paint("err", t("profiles.presetError", { msg: state.presetError })));
   }

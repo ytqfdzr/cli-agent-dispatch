@@ -378,14 +378,14 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
     "opencode",
     "claude",
     "codex",
-    "gemini",
     "pi",
-    "agy",
     "commandcode",
     "custom",
   ]) {
     assert.ok(ADAPTER_PRESETS[key], `ADAPTER_PRESETS.${key} exists`);
   }
+  assert.equal(ADAPTER_PRESETS.agy, undefined);
+  assert.equal(ADAPTER_PRESETS.gemini, undefined);
   assert.equal(ADAPTER_PRESETS.codebuddy.effortFlag, "--effort");
   assert.equal(ADAPTER_PRESETS.codebuddy.contextFlag, "--context-window");
   assert.equal(ADAPTER_PRESETS.qoder.effortFlag, "--reasoning-effort");
@@ -674,7 +674,7 @@ test("T14 ADAPTER_PRESETS includes pi and matches real claude/opencode/pi adapte
   assert.equal(ADAPTER_PRESETS.opencode.sampleModel, "opencode/deepseek-v4.1-flash-free");
 });
 
-test("T21 ADAPTER_PRESETS includes commandcode after agy with verified models and trust", () => {
+test("T21 ADAPTER_PRESETS includes commandcode after pi with verified models and trust", () => {
   const cc = ADAPTER_PRESETS.commandcode;
   assert.ok(cc, "ADAPTER_PRESETS.commandcode exists");
   assert.equal(cc.key, "commandcode");
@@ -751,13 +751,14 @@ test("T21 ADAPTER_PRESETS includes commandcode after agy with verified models an
     source: "flag",
   });
   const keys = Object.keys(ADAPTER_PRESETS);
-  assert.ok(keys.indexOf("commandcode") > keys.indexOf("agy"));
+  assert.ok(keys.indexOf("commandcode") > keys.indexOf("pi"));
   assert.ok(keys.indexOf("commandcode") < keys.indexOf("custom"));
 });
 
-test("T15 ADAPTER_PRESETS includes agy and codex stays byte-identical to preset adapters.codex", () => {
+test("T15 ADAPTER_PRESETS codex stays byte-identical to preset adapters.codex", () => {
   const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
-  assert.ok(ADAPTER_PRESETS.agy, "ADAPTER_PRESETS.agy exists");
+  assert.equal(ADAPTER_PRESETS.agy, undefined);
+  assert.equal(ADAPTER_PRESETS.gemini, undefined);
 
   // codex preset fields fully identical to the shipped default preset
   const codex = ADAPTER_PRESETS.codex;
@@ -770,29 +771,85 @@ test("T15 ADAPTER_PRESETS includes agy and codex stays byte-identical to preset 
   assert.equal(codex.positionalPrompt, presetCodex.positionalPrompt);
   assert.equal(codex.quotaErrorRegex, presetCodex.quotaErrorRegex);
   assert.equal(codex.effortTemplate, "model_reasoning_effort={effort}");
+});
 
-  // agy declaration matches official docs
-  const agy = ADAPTER_PRESETS.agy;
-  assert.equal(agy.key, "agy");
-  assert.equal(agy.bin, "agy");
-  assert.deepEqual(agy.baseArgs, [
-    "-p",
-    "{prompt}",
-    "--model",
-    "{model}",
-    "--dangerously-skip-permissions",
-    "--output-format",
-    "json",
-  ]);
-  assert.equal(agy.effortFlag, "--effort");
-  assert.equal(agy.contextFlag, "");
-  assert.equal(agy.attachFlag, "");
-  assert.equal(agy.positionalPrompt, false);
-  assert.deepEqual(agy.trust, {
-    file: "~/.gemini/antigravity-cli/settings.json",
-    format: "json-array",
-    keyPath: ["trustedWorkspaces"],
-    pathStyle: "native",
-  });
-  assert.equal(agy.sampleModel, "gemini-4-hydrogen");
+test("T24 Tab3 o opens offload-policy form, validates, persists and matches backend policy", () => {
+  const workDir = makeTempDir("t24-offload-work-");
+  const homeDir = makeTempDir("t24-offload-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    const state = tui.createInitialState({ workDir, homeDir, cooldownFile });
+    state.profileFocus = "cooldowns";
+    press(state, "3", { name: "3" });
+    press(state, "o", { name: "o" });
+    assert.ok(state.modal);
+    assert.equal(state.modal.type, "form");
+    assert.equal(state.modal.purpose, "offload-policy");
+    assert.equal(fieldValue(state.modal, "offloadLineThreshold"), "500");
+    assert.equal(fieldValue(state.modal, "scoutReadLinesThreshold"), "3000");
+    assert.equal(fieldValue(state.modal, "scoutReadFilesThreshold"), "5");
+
+    // Invalid offload threshold (299) blocks submission and writes nothing.
+    setFieldValue(state.modal, "offloadLineThreshold", "299");
+    setFieldValue(state.modal, "scoutReadLinesThreshold", "4000");
+    submitFormKey(state);
+    assert.ok(state.modal, "invalid form stays open");
+    assert.equal(state.modal.purpose, "offload-policy");
+    assert.ok(state.modal.message && state.modal.message.length > 0);
+    assert.equal(fs.existsSync(state.targetPath), false);
+
+    // Other invalid fields are also intercepted before any write.
+    setFieldValue(state.modal, "offloadLineThreshold", "800");
+    setFieldValue(state.modal, "scoutReadLinesThreshold", "99");
+    submitFormKey(state);
+    assert.ok(state.modal);
+    setFieldValue(state.modal, "scoutReadLinesThreshold", "4000");
+    setFieldValue(state.modal, "scoutReadFilesThreshold", "0");
+    submitFormKey(state);
+    assert.ok(state.modal);
+    assert.equal(fs.existsSync(state.targetPath), false);
+
+    // Valid values persist and agree with backend loadMergedConfig + resolveOffloadPolicy.
+    setFieldValue(state.modal, "scoutReadFilesThreshold", "7");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    assert.ok(state.statusMessage && state.statusMessage.length > 0);
+    const savedRaw = JSON.parse(fs.readFileSync(state.targetPath, "utf8"));
+    assert.equal(savedRaw.offloadLineThreshold, 800);
+    assert.equal(savedRaw.scoutReadLinesThreshold, 4000);
+    assert.equal(savedRaw.scoutReadFilesThreshold, 7);
+
+    const backend = dispatch.loadMergedConfig(workDir, null, { homeDir });
+    const tuiPolicy = dispatch.resolveOffloadPolicy(state.mergedCfg);
+    const backendPolicy = dispatch.resolveOffloadPolicy(backend.cfg);
+    assert.equal(tuiPolicy.lineThreshold, 800);
+    assert.equal(tuiPolicy.scoutReadLinesThreshold, 4000);
+    assert.equal(tuiPolicy.scoutReadFilesThreshold, 7);
+    assert.deepEqual(tuiPolicy, backendPolicy);
+
+    // Re-open pre-fills current effective values; empty strings restore defaults.
+    state.profileFocus = "profiles";
+    press(state, "o", { name: "o" });
+    assert.equal(fieldValue(state.modal, "offloadLineThreshold"), "800");
+    assert.equal(fieldValue(state.modal, "scoutReadLinesThreshold"), "4000");
+    assert.equal(fieldValue(state.modal, "scoutReadFilesThreshold"), "7");
+    setFieldValue(state.modal, "offloadLineThreshold", "");
+    setFieldValue(state.modal, "scoutReadLinesThreshold", "");
+    setFieldValue(state.modal, "scoutReadFilesThreshold", "");
+    submitFormKey(state);
+    assert.equal(state.modal, null);
+    const resetRaw = JSON.parse(fs.readFileSync(state.targetPath, "utf8"));
+    assert.equal(Object.prototype.hasOwnProperty.call(resetRaw, "offloadLineThreshold"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(resetRaw, "scoutReadLinesThreshold"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(resetRaw, "scoutReadFilesThreshold"), false);
+    const resetBackend = dispatch.loadMergedConfig(workDir, null, { homeDir });
+    assert.deepEqual(
+      dispatch.resolveOffloadPolicy(state.mergedCfg),
+      dispatch.resolveOffloadPolicy(resetBackend.cfg)
+    );
+    assert.equal(dispatch.resolveOffloadPolicy(state.mergedCfg).lineThreshold, 500);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
 });

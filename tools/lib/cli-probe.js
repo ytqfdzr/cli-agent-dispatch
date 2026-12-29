@@ -19,9 +19,9 @@ const PRESENCE_TIMEOUT_MS = 5000;
 const UNKNOWN_OPTION_RE =
   /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 const PSEUDO_SUCCESS_RE =
-  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
+  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 
 function isStructuredJsonSuccess(stdoutText) {
   const trimmed = String(stdoutText || "").trim();
@@ -61,12 +61,6 @@ function isStructuredJsonSuccess(stdoutText) {
           hasResultSuccess = true;
           continue;
         }
-        if (
-          typeof item.status === "string" &&
-          Object.prototype.hasOwnProperty.call(item, "conversation_id")
-        ) {
-          return item.status === "SUCCESS" && !item.error;
-        }
       }
       return hasResultSuccess;
     } catch {}
@@ -75,7 +69,6 @@ function isStructuredJsonSuccess(stdoutText) {
   let hasStopFinish = false;
   let hasPiAgentSuccess = false;
   let hasCodexTurnCompleted = false;
-  let hasAgyStreamSuccess = false;
   let hasResultSuccess = false;
   for (const rawLine of trimmed.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -106,13 +99,6 @@ function isStructuredJsonSuccess(stdoutText) {
     if (item.type === "error") return false;
     if (item.type === "turn.failed") return false;
     if (item.type === "turn.completed") hasCodexTurnCompleted = true;
-    if (item.event === "result" && isPlainObject(item.result)) {
-      if (item.result.status === "SUCCESS" && !item.result.error) {
-        hasAgyStreamSuccess = true;
-      } else {
-        return false;
-      }
-    }
     if (
       item.type === "message_end" &&
       isPlainObject(item.message) &&
@@ -141,7 +127,6 @@ function isStructuredJsonSuccess(stdoutText) {
     hasStopFinish ||
     hasPiAgentSuccess ||
     hasCodexTurnCompleted ||
-    hasAgyStreamSuccess ||
     hasResultSuccess
   );
 }
@@ -334,18 +319,6 @@ const ADAPTER_PRESETS = {
       "(usage limit|rate limit|insufficient_quota|Not logged in|invalid_request_error|\"type\":\"turn\\.failed\"|\"type\":\"error\"|429)",
     sampleModel: "gpt-6.3-astra",
   },
-  gemini: {
-    key: "gemini",
-    label: "Gemini CLI",
-    bin: "gemini",
-    baseArgs: ["-p", "{prompt}", "--model", "{model}"],
-    effortFlag: "",
-    contextFlag: "",
-    attachFlag: "",
-    positionalPrompt: false,
-    quotaErrorRegex: "",
-    sampleModel: "gemini-2.5-flash",
-  },
   pi: {
     key: "pi",
     label: "Pi",
@@ -366,33 +339,6 @@ const ADAPTER_PRESETS = {
     quotaErrorRegex:
       "(\"stopReason\":\"error\"|model_not_supported|model_deprecated|API error|No API key|not_ready|rate[_ -]?limit|quota|insufficient|unauthorized|401|403|429)",
     sampleModel: "github-copilot-auto/auto",
-  },
-  agy: {
-    key: "agy",
-    label: "Antigravity CLI",
-    bin: "agy",
-    baseArgs: [
-      "-p",
-      "{prompt}",
-      "--model",
-      "{model}",
-      "--dangerously-skip-permissions",
-      "--output-format",
-      "json",
-    ],
-    effortFlag: "--effort",
-    contextFlag: "",
-    attachFlag: "",
-    positionalPrompt: false,
-    quotaErrorRegex:
-      "(authentication required|invalid model selection|\"status\":\"ERROR\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
-    sampleModel: "gemini-4-hydrogen",
-    trust: {
-      file: "~/.gemini/antigravity-cli/settings.json",
-      format: "json-array",
-      keyPath: ["trustedWorkspaces"],
-      pathStyle: "native",
-    },
   },
   commandcode: {
     key: "commandcode",

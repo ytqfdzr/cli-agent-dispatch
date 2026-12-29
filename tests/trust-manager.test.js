@@ -62,7 +62,7 @@ test("path helpers normalize styles and compare paths with slash boundary", () =
 // built-in drivers
 // ---------------------------------------------------------------------------
 
-test("buildTrustEntries lists 7 built-ins in fixed order with defaults unselected", () => {
+test("buildTrustEntries lists 6 built-ins in fixed order with defaults unselected", () => {
   const { root, homeDir, workDir } = setupDirs("trust-builtins-");
   try {
     const entries = tm.buildTrustEntries({}, workDir, homeDir);
@@ -74,7 +74,6 @@ test("buildTrustEntries lists 7 built-ins in fixed order with defaults unselecte
       "qoder-cn",
       "claude",
       "codex",
-      "gemini",
     ]);
     assert.equal(findEntry(entries, "codearts").label, "CodeArts");
     assert.equal(findEntry(entries, "qoder-cn").label, "Qoder (CN)");
@@ -113,10 +112,6 @@ test("buildTrustEntries lists 7 built-ins in fixed order with defaults unselecte
     assert.equal(
       findEntry(entries, "codex").configPath,
       path.join(homeDir, ".codex", "config.toml")
-    );
-    assert.equal(
-      findEntry(entries, "gemini").configPath,
-      path.join(homeDir, ".gemini", "trustedFolders.json")
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -465,19 +460,32 @@ test("codex losslessly edits TOML sections, supports in-place updates and single
   }
 });
 
-test("gemini writes json-map, removes exact key, and detects ancestor inheritance", () => {
-  const { root, homeDir, workDir } = setupDirs("trust-gemini-");
+test("custom json-map driver writes map, removes exact key, and detects ancestor inheritance", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-json-map-");
   try {
-    const configPath = path.join(homeDir, ".gemini", "trustedFolders.json");
-    let entries = tm.buildTrustEntries({}, workDir, homeDir);
-    let entry = findEntry(entries, "gemini");
+    const cfg = {
+      adapters: {
+        mapcli: {
+          bin: "mapcli",
+          trust: {
+            file: "~/.mapcli/trustedFolders.json",
+            format: "json-map",
+            pathStyle: "native",
+            value: "TRUST_FOLDER",
+          },
+        },
+      },
+    };
+    const configPath = path.join(homeDir, ".mapcli", "trustedFolders.json");
+    let entries = tm.buildTrustEntries(cfg, workDir, homeDir);
+    let entry = findEntry(entries, "mapcli");
     const res = tm.applyTrustForCli(entry, workDir, { homeDir });
     assert.equal(res.status, "OK");
     const nativePath = tm.normalizeTrustPath(workDir, "native");
     assert.deepEqual(readJson(configPath), { [nativePath]: "TRUST_FOLDER" });
 
-    entries = tm.buildTrustEntries({}, workDir, homeDir);
-    entry = findEntry(entries, "gemini");
+    entries = tm.buildTrustEntries(cfg, workDir, homeDir);
+    entry = findEntry(entries, "mapcli");
     assert.equal(entry.exactTrusted, true);
     assert.equal(entry.trusted, true);
     assert.equal(entry.inheritedFrom, null);
@@ -494,8 +502,8 @@ test("gemini writes json-map, removes exact key, and detects ancestor inheritanc
     const parentNative = tm.normalizeTrustPath(parentDir, "native");
     writeJson(configPath, { [parentNative]: "TRUST_PARENT" });
 
-    entries = tm.buildTrustEntries({}, childDir, homeDir);
-    entry = findEntry(entries, "gemini");
+    entries = tm.buildTrustEntries(cfg, childDir, homeDir);
+    entry = findEntry(entries, "mapcli");
     assert.equal(entry.trusted, true);
     assert.equal(entry.exactTrusted, false);
     assert.equal(entry.inheritedFrom, parentNative);
@@ -505,21 +513,21 @@ test("gemini writes json-map, removes exact key, and detects ancestor inheritanc
     assert.equal(skipRemove.message, "未在信任列表中（跳过）");
     assert.ok(readJson(configPath)[parentNative] === "TRUST_PARENT");
 
-    entries = tm.buildTrustEntries({}, siblingDir, homeDir);
-    entry = findEntry(entries, "gemini");
+    entries = tm.buildTrustEntries(cfg, siblingDir, homeDir);
+    entry = findEntry(entries, "mapcli");
     assert.equal(entry.trusted, false);
     assert.equal(entry.exactTrusted, false);
     assert.equal(entry.inheritedFrom, null);
 
-    entries = tm.buildTrustEntries({}, childDir, homeDir);
-    entry = findEntry(entries, "gemini");
+    entries = tm.buildTrustEntries(cfg, childDir, homeDir);
+    entry = findEntry(entries, "mapcli");
     const childApply = tm.applyTrustForCli(entry, childDir, { homeDir });
     assert.equal(childApply.status, "OK");
     const map = readJson(configPath);
     assert.equal(map[parentNative], "TRUST_PARENT");
     assert.equal(map[tm.normalizeTrustPath(childDir, "native")], "TRUST_FOLDER");
-    entries = tm.buildTrustEntries({}, childDir, homeDir);
-    entry = findEntry(entries, "gemini");
+    entries = tm.buildTrustEntries(cfg, childDir, homeDir);
+    entry = findEntry(entries, "mapcli");
     assert.equal(entry.exactTrusted, true);
     assert.equal(entry.trusted, true);
     assert.equal(entry.inheritedFrom, null);
@@ -678,7 +686,6 @@ test("custom adapter.trust entries read/write while adapters without trust are u
       "qoder-cn",
       "claude",
       "codex",
-      "gemini",
       "opencode",
       "mycli",
       "badcli",
@@ -881,7 +888,7 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
     assert.deepEqual(state.trustSelected, {});
     assert.deepEqual(state.trustLastResults, []);
     assert.ok(Array.isArray(state.trustEntries));
-    assert.equal(state.trustEntries.length, 8);
+    assert.equal(state.trustEntries.length, 7);
 
     tui.handleKeypress(state, "4", { name: "4" });
     assert.equal(state.activeTab, "trust");
@@ -889,7 +896,7 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
     // Strictly nothing selected by default.
     assert.deepEqual(state.trustSelected, {});
     const supportedEntries = state.trustEntries.filter((e) => e.supported);
-    assert.equal(supportedEntries.length, 7);
+    assert.equal(supportedEntries.length, 6);
     for (const entry of supportedEntries) {
       assert.equal(state.trustSelected[entry.id], undefined);
     }
@@ -917,13 +924,13 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
 
     // a selects all supported CLIs including ones with no config file yet.
     tui.handleKeypress(state, "a", { name: "a" });
-    assert.equal(Object.keys(state.trustSelected).length, 7);
+    assert.equal(Object.keys(state.trustSelected).length, 6);
     for (const entry of supportedEntries) {
       assert.equal(state.trustSelected[entry.id], true);
       assert.equal(entry.exists, false);
     }
     assert.equal(state.trustSelected.opencode, undefined);
-    assert.equal(state.statusMessage, "已全选 7 个支持的 CLI");
+    assert.equal(state.statusMessage, "已全选 6 个支持的 CLI");
     // second a cancels all selections.
     tui.handleKeypress(state, "a", { name: "a" });
     assert.deepEqual(state.trustSelected, {});
@@ -993,14 +1000,13 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
 
     tui.handleKeypress(state, "y", { name: "y" });
     assert.equal(state.modal, null);
-    assert.equal(state.trustLastResults.length, 7);
+    assert.equal(state.trustLastResults.length, 6);
     assert.ok(state.trustLastResults.every((r) => r.status === "OK"));
-    assert.ok(state.statusMessage.includes("信任应用完成: 成功 7, 跳过 0, 失败 0"));
+    assert.ok(state.statusMessage.includes("信任应用完成: 成功 6, 跳过 0, 失败 0"));
     assert.equal(state.errorMessage, "");
     assert.ok(fs.existsSync(path.join(homeDir, ".codebuddy", "settings.json")));
     assert.ok(fs.existsSync(path.join(homeDir, ".claude.json")));
     assert.ok(fs.existsSync(path.join(homeDir, ".codex", "config.toml")));
-    assert.ok(fs.existsSync(path.join(homeDir, ".gemini", "trustedFolders.json")));
     for (const entry of state.trustEntries) {
       if (entry.supported) {
         assert.equal(entry.trusted, true);
@@ -1018,7 +1024,7 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
     assert.equal(state.modal.title, "确认移除目录信任");
     tui.handleKeypress(state, "y", { name: "y" });
     assert.equal(state.modal, null);
-    assert.ok(state.statusMessage.includes("信任移除完成: 成功 7, 跳过 0, 失败 0"));
+    assert.ok(state.statusMessage.includes("信任移除完成: 成功 6, 跳过 0, 失败 0"));
     assert.ok(state.trustLastResults.every((r) => r.status === "OK"));
     for (const entry of state.trustEntries) {
       if (entry.supported) {
@@ -1031,7 +1037,7 @@ test("TUI Tab 4 defaults to nothing selected, supports a/space/u/e, Enter/x batc
     // Removing again is an idempotent SKIP batch.
     tui.handleKeypress(state, "x", { name: "x" });
     tui.handleKeypress(state, "y", { name: "y" });
-    assert.ok(state.statusMessage.includes("信任移除完成: 成功 0, 跳过 7, 失败 0"));
+    assert.ok(state.statusMessage.includes("信任移除完成: 成功 0, 跳过 6, 失败 0"));
     assert.ok(state.trustLastResults.every((r) => r.status === "SKIP"));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -1155,17 +1161,19 @@ test("T11 ensureAutoTrustForCli writes minimally, skips inherited, blocks unsafe
     const parentDir = path.join(workDir, "p");
     const childDir = path.join(parentDir, "c");
     fs.mkdirSync(childDir, { recursive: true });
-    const geminiPath = path.join(homeDir, ".gemini", "trustedFolders.json");
-    writeJson(geminiPath, {
-      [tm.normalizeTrustPath(parentDir, "native")]: "TRUST_PARENT",
+    const qoderPath = path.join(homeDir, ".qoder", "settings.json");
+    writeJson(qoderPath, {
+      permissions: {
+        trustDirectories: [tm.normalizeTrustPath(parentDir, "native")],
+      },
     });
-    const inherited = tm.ensureAutoTrustForCli("gemini", {}, childDir, { homeDir });
+    const inherited = tm.ensureAutoTrustForCli("qoder", {}, childDir, { homeDir });
     assert.deepEqual(inherited.applied, []);
-    assert.deepEqual(inherited.skipped, ["gemini"]);
+    assert.deepEqual(inherited.skipped, ["qoder"]);
     assert.equal(inherited.results[0].status, "SKIP");
     assert.equal(inherited.results[0].message, "已通过父目录继承信任（跳过）");
     assert.equal(
-      Object.keys(readJson(geminiPath)).length,
+      readJson(qoderPath).permissions.trustDirectories.length,
       1,
       "inherited trust must not write child entry"
     );

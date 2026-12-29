@@ -272,7 +272,6 @@ function makeViews(state) {
           { key: "codearts", label: "Huawei CodeArts", bin: "codearts" },
           { key: "claude", label: "Claude Code", bin: "claude" },
           { key: "codex", label: "Codex CLI", bin: "codex" },
-          { key: "gemini", label: "Gemini CLI", bin: "gemini" },
           { key: "custom", label: "自定义 CLI", labelKey: "preset.custom.label", bin: "custom-cli" },
         ],
         focusIndex: 2,
@@ -603,3 +602,35 @@ function buildTaggedState(state) {
     profileFocus: "profiles",
   };
 }
+
+test("T24 Tab3 offload badge shares Active Preset row and keeps exact geometry", () => {
+  const workDir = makeTempDir("t24-geom-work-");
+  const homeDir = makeTempDir("t24-geom-home-");
+  const cooldownFile = path.join(workDir, "cooldown.json");
+  try {
+    for (const lang of ["zh", "en"]) {
+      const state = createInitialState({ workDir, homeDir, cooldownFile });
+      state.ui.lang = lang;
+      state.activeTab = "profiles";
+      state.activePresets = ["/tmp/p.preset.json"];
+      state.presetCfg = { meta: { name: "p" } };
+      for (const [cols, rows] of SIZES) {
+        const out = renderScreen(state, cols, rows, { theme: "mono", glyphs: "unicode" });
+        const lines = out.split("\n");
+        assert.equal(lines.length, rows, `${lang} ${cols}x${rows} line count`);
+        for (const line of lines) {
+          assert.equal(displayWidth(stripAnsi(line)), cols, `${lang} ${cols}x${rows} width`);
+        }
+        if (cols >= 76) {
+          const activeLine = stripAnsi(out).split("\n").find((l) => l.includes("Active Preset:"));
+          assert.ok(activeLine, "Active Preset line exists");
+          if (lang === "zh") assert.ok(activeLine.includes("外派>=500行"));
+          else assert.ok(activeLine.includes("Offload>=500L Scout>=3000L/5F"));
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

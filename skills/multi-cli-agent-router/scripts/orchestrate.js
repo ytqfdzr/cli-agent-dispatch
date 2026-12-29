@@ -899,6 +899,28 @@ function extractFailureReason(logPath) {
   }
 }
 
+function parseSpeedFromText(text) {
+  const re = /Speed=([^|\r\n]+)/g;
+  let m;
+  let last = null;
+  while ((m = re.exec(String(text || "")))) {
+    const v = m[1].trim();
+    if (v) last = v;
+  }
+  return last;
+}
+
+function extractSpeedFromLog(logPath) {
+  try {
+    if (!logPath || !fs.existsSync(logPath)) return null;
+    const raw = fs.readFileSync(logPath, "utf8");
+    const tail = raw.length > 65536 ? raw.slice(-65536) : raw;
+    return parseSpeedFromText(tail);
+  } catch {
+    return null;
+  }
+}
+
 function preflightBatchClis(manifest, cfg, opts = {}) {
   const binChecker = typeof opts.binChecker === "function" ? opts.binChecker : dispatch.checkBinExists;
   const binCache = new Map();
@@ -968,6 +990,7 @@ function printSummary(state) {
     t.wave,
     t.status,
     t.executedBy || "-",
+    t.speed || extractSpeedFromLog(t.logPath) || "-",
     Array.isArray(t.changedFiles) ? t.changedFiles.length : 0,
     t.durationSec !== null && t.durationSec !== undefined ? `${t.durationSec}s` : "-",
     t.worktree || "-",
@@ -975,7 +998,7 @@ function printSummary(state) {
   console.log("\n=== Batch Summary ===");
   console.log(
     formatTable(
-      ["Task", "Wave", "Status", "ExecutedBy", "Files", "Duration", "Worktree"],
+      ["Task", "Wave", "Status", "ExecutedBy", "Speed", "Files", "Duration", "Worktree"],
       rows
     )
   );
@@ -1164,6 +1187,7 @@ async function runTask(ctx) {
     entry.child = child;
     let tail = "";
     let executedBy = null;
+    let speed = null;
     const consume = (chunk) => {
       const text = chunk.toString("utf8");
       writeLog(text);
@@ -1171,6 +1195,12 @@ async function runTask(ctx) {
       const re = /ExecutedBy=([^\s|]+)/g;
       let m;
       while ((m = re.exec(tail))) executedBy = m[1];
+      const speedRe = /Speed=([^|\r\n]+)/g;
+      let sm;
+      while ((sm = speedRe.exec(tail))) {
+        const v = sm[1].trim();
+        if (v) speed = v;
+      }
       if (tail.length > 8000) tail = tail.slice(-4000);
     };
     child.stdout.on("data", consume);
@@ -1204,6 +1234,9 @@ async function runTask(ctx) {
         while ((m = re.exec(text))) executedBy = m[1];
       } catch {}
     }
+    if (!speed) {
+      speed = extractSpeedFromLog(logPath);
+    }
     const code = exitInfo.code;
     if (code === 0) {
       let snap = { snapshotCommit: null, changedFiles: [] };
@@ -1217,6 +1250,7 @@ async function runTask(ctx) {
         status: "passed",
         exitCode: 0,
         executedBy,
+        speed,
         snapshotCommit: snap.snapshotCommit,
         changedFiles: snap.changedFiles,
         error: snapError,
@@ -1419,6 +1453,7 @@ async function runScheduler(p) {
                 st.exitCode = res.exitCode === undefined ? null : res.exitCode;
                 st.status = res.status;
                 if (res.executedBy) st.executedBy = res.executedBy;
+                if (res.speed) st.speed = res.speed;
                 if (res.changedFiles) st.changedFiles = res.changedFiles;
                 if (res.snapshotCommit !== undefined) st.snapshotCommit = res.snapshotCommit;
                 if (res.violations) st.violations = res.violations;
@@ -1430,7 +1465,7 @@ async function runScheduler(p) {
                 const tag = statusTag(res.status);
                 if (tag === "DONE") {
                   console.log(
-                    `[Wave ${st.wave}][DONE] ${id} (${st.durationSec}s${st.executedBy ? `, ${st.executedBy}` : ""}, files=${st.changedFiles.length})`
+                    `[Wave ${st.wave}][DONE] ${id} (${st.durationSec}s${st.executedBy ? `, ${st.executedBy}` : ""}, files=${st.changedFiles.length}${st.speed ? `, Speed=${st.speed}` : ""})`
                   );
                 } else if (tag === "SCOPE_VIOLATION") {
                   console.log(
@@ -1550,6 +1585,7 @@ function initTaskState(manifest, plan, runId, runDir, task) {
     status: "pending",
     exitCode: null,
     executedBy: null,
+    speed: null,
     snapshotCommit: null,
     changedFiles: [],
     violations: [],
@@ -1750,6 +1786,7 @@ async function resumeBatch(runId, opts = {}, ctx = {}) {
     st.status = "pending";
     st.exitCode = null;
     st.executedBy = null;
+    st.speed = null;
     st.snapshotCommit = null;
     st.changedFiles = [];
     st.violations = [];
@@ -1819,6 +1856,7 @@ async function showBatchStatus(runId, opts = {}, ctx = {}) {
     t.wave,
     t.status,
     t.executedBy || "-",
+    t.speed || extractSpeedFromLog(t.logPath) || "-",
     t.exitCode === null || t.exitCode === undefined ? "-" : t.exitCode,
     Array.isArray(t.changedFiles) ? t.changedFiles.length : 0,
     t.durationSec !== null && t.durationSec !== undefined ? `${t.durationSec}s` : "-",
@@ -1827,7 +1865,7 @@ async function showBatchStatus(runId, opts = {}, ctx = {}) {
   ]);
   console.log(
     formatTable(
-      ["Task", "Wave", "Status", "ExecutedBy", "Exit", "Files", "Duration", "Log", "Worktree"],
+      ["Task", "Wave", "Status", "ExecutedBy", "Speed", "Exit", "Files", "Duration", "Log", "Worktree"],
       rows
     )
   );
@@ -2012,6 +2050,8 @@ module.exports = {
   renderEnvVars,
   selectSpreadRouting,
   extractFailureReason,
+  parseSpeedFromText,
+  extractSpeedFromLog,
   preflightBatchClis,
   captureTaskSnapshot,
   prepareTaskWorktree,

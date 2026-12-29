@@ -945,6 +945,73 @@ function submitForm(state, modal) {
       );
       return;
     }
+    case "offload-policy": {
+      const parseThreshold = (rawValue, minValue, errKey) => {
+        if (rawValue === null || rawValue === undefined || String(rawValue).trim() === "") {
+          return { ok: true, value: null };
+        }
+        const text = typeof rawValue === "string" ? rawValue.trim() : rawValue;
+        if (typeof text === "string" && !/^[+-]?\d+$/.test(text)) {
+          return { ok: false, message: tr(state, errKey) };
+        }
+        const num = typeof text === "number" ? text : Number(text);
+        if (!Number.isSafeInteger(num) || num < minValue) {
+          return { ok: false, message: tr(state, errKey) };
+        }
+        return { ok: true, value: num };
+      };
+      const offload = parseThreshold(
+        values.offloadLineThreshold,
+        300,
+        "err.offloadLineThresholdInvalid"
+      );
+      const lines = parseThreshold(
+        values.scoutReadLinesThreshold,
+        100,
+        "err.scoutReadLinesInvalid"
+      );
+      const files = parseThreshold(
+        values.scoutReadFilesThreshold,
+        1,
+        "err.scoutReadFilesInvalid"
+      );
+      if (!offload.ok) {
+        modal.message = offload.message;
+        return;
+      }
+      if (!lines.ok) {
+        modal.message = lines.message;
+        return;
+      }
+      if (!files.ok) {
+        modal.message = files.message;
+        return;
+      }
+      const raw = getRaw(state);
+      try {
+        store.setOffloadLineThreshold(raw, state.defaultCfg, offload.value);
+        store.setScoutReadPolicy(raw, state.defaultCfg, {
+          lines: lines.value,
+          files: files.value,
+        });
+      } catch (err) {
+        modal.message = err && err.message ? err.message : String(err);
+        return;
+      }
+      closeModal(state);
+      if (persist(state, "offloadLineThreshold", undefined)) {
+        const policy = dispatchLib.resolveOffloadPolicy(state.mergedCfg);
+        appendStatus(
+          state,
+          tr(state, "status.offloadPolicySaved", {
+            offload: policy.lineThreshold,
+            lines: policy.scoutReadLinesThreshold,
+            files: policy.scoutReadFilesThreshold,
+          })
+        );
+      }
+      return;
+    }
     default:
       closeModal(state);
   }
@@ -1452,6 +1519,39 @@ function openCandidateEditForm(state, laneName, index) {
     editing: false,
     message: hasCallable || currentModel ? "" : tr(state, "err.noCallableModels"),
     meta: { laneName, index, existingModel: currentModel },
+  });
+}
+
+function openOffloadPolicyForm(state) {
+  const policy = dispatchLib.resolveOffloadPolicy(state.mergedCfg || {});
+  const offloadThreshold =
+    policy.offloadLineThreshold !== undefined
+      ? policy.offloadLineThreshold
+      : policy.lineThreshold;
+  openModal(state, {
+    type: "form",
+    purpose: "offload-policy",
+    title: tr(state, "form.title.offloadPolicy"),
+    fields: [
+      makeField(
+        "offloadLineThreshold",
+        tr(state, "form.field.offloadLineThreshold"),
+        String(offloadThreshold)
+      ),
+      makeField(
+        "scoutReadLinesThreshold",
+        tr(state, "form.field.scoutReadLinesThreshold"),
+        String(policy.scoutReadLinesThreshold)
+      ),
+      makeField(
+        "scoutReadFilesThreshold",
+        tr(state, "form.field.scoutReadFilesThreshold"),
+        String(policy.scoutReadFilesThreshold)
+      ),
+    ],
+    focusIndex: 0,
+    message: "",
+    meta: {},
   });
 }
 
@@ -2495,6 +2595,10 @@ function handleProfilesTabKey(state, str, key) {
   }
   if (str === "x") {
     openExportPresetForm(state);
+    return;
+  }
+  if (str === "o") {
+    openOffloadPolicyForm(state);
     return;
   }
 

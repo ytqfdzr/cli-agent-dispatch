@@ -27,13 +27,13 @@ description: 纯路由框架技能 (多 CLI 多 Agent 协同路由 + 独立模�
 
 在未指定主模型亲自修改的默认多 Agent 协同场景下，遵循三条铁律: **大脑不搬砖、手脚不拍板、外部 Worker 永不 `git commit`**。
 
-- **指挥层**: 默认负责需求拆解、精简任务书 (SPEC) 撰写、契约与只读/可写边界划定、终审 `git diff` 与最终提交权；低试错极小改动（如改配置/文档/少量联动）可直改避免派单固定税，涉及大模块新建、高编译单测试错循环或跨文件大重构时优先派发给外部执行层。
-- **外部执行层**: 各 CLI 按定位包声明的泳道、模型链与 `--profile` 配额池策略派单；各平台积分换算不透明，严禁跨平台直接比倍率数字，统一以平台内档位与配额池策略分流。
+- **指挥层**: 默认负责需求拆解、精简任务书 (SPEC) 撰写、契约与只读/可写边界划定、终审 `git diff` 与最终提交权；**按动手前预估的总变更行数**对照 `--list-lanes` 输出的 `Offload Policy`（`offloadLineThreshold`，默认 500 行、最低 300 行，可在 TUI Tab 3 按 `o` 调整）决策：低于阈值且低试错的小改可直改避免派单固定税，达到或超过阈值直接从头外派（非先写满再切换；直改中途扩 scope 接近阈值时立即收口转外派）。
+- **外部执行层**: 各 CLI 按定位包声明的泳道、模型链与 `--profile` 配额池策略派单；各平台积分换算不透明，严禁跨平台直接比倍率数字，统一以平台内档位与配额池策略分流；`tier=free` 免费模型默认免受用户全局 `cliPriority` 挤占（仅显式 `--cli` / `--cli-priority` / `drain-*` 时才覆盖）。
 - **模型与厂商中立**: 本文档不写死任何具体模型型号、厂商榜单或泳道表格；具体分工与回退链由定位包及 `--list-lanes` 的 `commanderHints` 动态给出。
 
 ## 三、标准 4 步闭环流程与熔断升级
 
-1. **入站侦察与坐标提取**: 大仓库或万行编译日志先派侦察型泳道压缩输出并提取代码坐标；带录屏/截图的需求按定位包提示带 `--attach` 派单。
+1. **入站侦察与坐标提取**: 预计通读达到 `Offload Policy` 阅读阈值（默认 ≥ 5 个陌生文件或 ≥ 3000 行源码/长文档）、或需压缩 500+ 行编译日志与跨模块摸底时，先用轻量 `--prompt`（免落盘 SPEC）派只读侦察型泳道提取精确文件路径/行号坐标与摘要；带录屏/截图的需求按定位包提示带 `--attach` 派单。
 2. **指挥官立契约与 SPEC 瘦身**: 指挥层参照 `assets/spec.template.md` 写入 `.specs/T<N>-<slug>.md`，明确独占可写区、只读契约区、关键接口契约/锚点、逐项必做清单与预验证局部测试命令。
    - **瘦身硬约束（40–80 行 / ≤ 4 KB）**: 只写“做什么、改哪里、接口契约、怎么验收”，**严禁**写大段中文伪代码、粘贴已有源码、或重复抄写 `dispatch.js` 已自动注入的通用铁律（禁 `git commit`、3 次失败熔断、步数软着陆、汇报模型型号等）；实现细节由外部执行层自行读源码完成，多任务共用规范直接引用项目内文档路径而非逐份复制。
 3. **统一脚本无头派单**:
@@ -45,15 +45,18 @@ description: 纯路由框架技能 (多 CLI 多 Agent 协同路由 + 独立模�
    # 按泳道与策略派单
    node scripts/dispatch.js --preset ./presets/default.preset.json --lane <泳道> --spec .specs/T1-task.md [--profile <策略>]
 
+   # 轻量只读侦察 (免建 SPEC 文件，适用于 scout 等 readOnly 泳道)
+   node scripts/dispatch.js --lane scout --prompt "扫描 src/ 下路由入口并输出文件路径与精确行号"
+
    # 带附件派单 (自动筛选支持附件的适配器)
    node scripts/dispatch.js --preset ./presets/default.preset.json --lane <泳道> --spec .specs/T3-bug.md --attach ./repro.mp4
    # 常用可选参数速查（完整见 --help）:
    # --dir <目录> --cli <适配器> --cli-priority <a,b> --exclude-cli <a,b> --exclude-model <m1,m2>
-   # --effort <low|medium|high|xhigh|max> --context <200k|400k|1m> --turns <n> --dry-run
+   # --effort <low|medium|high|xhigh|max> --context <200k|400k|1m> --turns <n> --prompt <text> --no-progress --dry-run
    # --writable-paths <globs> --ignore-paths <globs> --no-default-ignore --scope-warn --post-verify <cmd>
    ```
 
-   脚本仅在额度/套餐/429 故障或未修改任何文件即退出时记录冷却并自动切换下一候选；若已改动文件但测试失败 (含 `postVerify` 返回码 24) 则直接停下防止脏现场覆盖。无头派单常需 3–15 分钟，后台运行时建议将通知超时设为 `600–900s` 并等待完成通知，避免中途反复轮询空烧高上下文缓存。
+   运行中会自动流式追踪并在 `stderr` 展示实时吞吐速度（`tok/s` / `~tok/s` / `B/s`，`--no-progress` 可关闭），结束时在 `[Dispatch Summary]` 与 `~/.agent-router-metrics.jsonl` 汇总输出速度与 Token 统计。脚本仅在额度/套餐/429 故障或未修改任何文件即退出时记录冷却并自动切换下一候选；若已改动文件但测试失败 (含 `postVerify` 返回码 24) 则直接停下防止脏现场覆盖。无头派单常需 3–15 分钟，后台运行时建议将通知超时设为 `600–900s` 并等待完成通知，避免中途反复轮询空烧高上下文缓存。
 
 4. **双验证、熔断升级与指挥官提交**:
    - **绝不轻信自报通过**: 指挥层亲自重跑验收命令核对真实退出码，并审 `git diff`。小修可直接收口。

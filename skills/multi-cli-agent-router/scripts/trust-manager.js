@@ -12,7 +12,6 @@ const BUILTIN_IDS = new Set([
   "qoder-cn",
   "claude",
   "codex",
-  "gemini",
 ]);
 const SUPPORTED_FORMATS = ["json-array", "json-map", "json-nested-bool", "json-project-record"];
 const PATH_STYLES = ["native", "posix", "posix-upper-drive", "native-lower-win32"];
@@ -882,15 +881,6 @@ const claudeDriver = createJsonNestedBoolDriver({
 
 const codexDriver = createCodexDriver(builtinConfigPath(".codex", "config.toml"));
 
-const geminiDriver = createJsonMapDriver({
-  id: "gemini",
-  label: "Gemini",
-  configPath: builtinConfigPath(".gemini", "trustedFolders.json"),
-  keyPath: [],
-  pathStyle: "native",
-  value: "TRUST_FOLDER",
-});
-
 const BUILTIN_TRUST_DRIVERS = [
   codeartsDriver,
   codebuddyDriver,
@@ -898,7 +888,6 @@ const BUILTIN_TRUST_DRIVERS = [
   qoderCnDriver,
   claudeDriver,
   codexDriver,
-  geminiDriver,
 ];
 
 // ---------------------------------------------------------------------------

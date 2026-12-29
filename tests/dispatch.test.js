@@ -503,7 +503,7 @@ test("T11 runTrustCommand writes trust per adapter, respects filters/disabledCli
     });
     assert.ok(filteredOut.includes("codex"));
     assert.ok(!filteredOut.includes("codebuddy"));
-    assert.equal(fs.existsSync(path.join(homeDir, ".gemini")), false);
+    assert.equal(fs.existsSync(path.join(homeDir, ".claude.json")), false);
 
     // Unsafe dirs blocked and exit 1, no new writes.
     for (const unsafeDir of ["/", homeDir]) {
@@ -1509,12 +1509,12 @@ test("T14 isPseudoSuccessError catches Pi stopReason error, Claude is_error and 
   );
 });
 
-test("T15 buildAdapterCommand interpolates codex effortTemplate/attachments and agy headless args", () => {
+test("T15 buildAdapterCommand interpolates codex effortTemplate and attachments", () => {
   const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
   const profile = { downgradeEffort: false, capContext: "" };
   const vars = { prompt: "RUN_SPEC", workDir: "/repo/wt", maxTurns: 30 };
 
-  // ① codex: effortTemplate -> ["-c", "model_reasoning_effort=medium"]
+  // codex: effortTemplate -> ["-c", "model_reasoning_effort=medium"]
   const codexCandidate = {
     cli: "codex",
     model: "gpt-6.3-astra",
@@ -1561,35 +1561,9 @@ test("T15 buildAdapterCommand interpolates codex effortTemplate/attachments and 
     profile
   );
   assert.deepEqual(plainRes.args, ["--effort", "medium"]);
-
-  // ② agy: -p, --model, --dangerously-skip-permissions, --output-format json, --effort
-  const agyCandidate = {
-    cli: "agy",
-    model: "gemini-4-hydrogen",
-    tier: "mid",
-    reasoningEffort: "high",
-  };
-  const agyRes = buildAdapterCommand(
-    agyCandidate,
-    ADAPTER_PRESETS.agy,
-    { prompt: "RUN_AGY", workDir: "/repo/wt", maxTurns: 15 },
-    { attachments: [] },
-    profile
-  );
-  assert.equal(agyRes.cmd, "agy");
-  assert.equal(agyRes.args[0], "-p");
-  assert.equal(agyRes.args[1], "RUN_AGY");
-  const agyModelIdx = agyRes.args.indexOf("--model");
-  assert.ok(agyModelIdx >= 0 && agyRes.args[agyModelIdx + 1] === "gemini-4-hydrogen");
-  assert.ok(agyRes.args.includes("--dangerously-skip-permissions"));
-  const ofIdx = agyRes.args.indexOf("--output-format");
-  assert.ok(ofIdx >= 0 && agyRes.args[ofIdx + 1] === "json");
-  const agyEffortIdx = agyRes.args.indexOf("--effort");
-  assert.ok(agyEffortIdx >= 0 && agyRes.args[agyEffortIdx + 1] === "high");
-  assert.equal(agyRes.args.includes("RUN_SPEC"), false);
 });
 
-test("T15 isPseudoSuccessError detects codex turn.failed and agy ERROR/authentication required", () => {
+test("T15 isPseudoSuccessError detects codex turn.failed", () => {
   const { ADAPTER_PRESETS } = require("../tools/lib/cli-probe.js");
   assert.equal(
     isPseudoSuccessError(
@@ -1602,38 +1576,6 @@ test("T15 isPseudoSuccessError detects codex turn.failed and agy ERROR/authentic
       true
     ),
     true
-  );
-  assert.equal(
-    isPseudoSuccessError(
-      {
-        status: 0,
-        stdout: '{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection"}',
-        stderr: "",
-      },
-      ADAPTER_PRESETS.agy,
-      true
-    ),
-    true
-  );
-  assert.equal(
-    isPseudoSuccessError(
-      { status: 0, stdout: "authentication required", stderr: "" },
-      ADAPTER_PRESETS.agy,
-      true
-    ),
-    true
-  );
-  assert.equal(
-    isPseudoSuccessError(
-      {
-        status: 0,
-        stdout: '{"conversation_id":"c1","status":"SUCCESS","response":"done"}',
-        stderr: "",
-      },
-      ADAPTER_PRESETS.agy,
-      true
-    ),
-    false
   );
 });
 
@@ -2275,6 +2217,344 @@ test("E2E CLI: default ignore skips CLI metadata dirs (.codeartsdoer/.security) 
     assert.match(res3.stderr, /\[Dispatch Scope Warning\]/);
     assert.match(res3.stderr, /目标内已改\(1\): src\/pkg_a\/a\.py/);
     assert.match(res3.stderr, /ScopeWarn=memory\/notes\.md/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// T23: offload policy, free-tier priority, stream args/speed/async runner, --prompt
+// ---------------------------------------------------------------------------
+
+const T23_DISPATCH = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
+
+test("T23 offload policy constants, clamping and printLanes policy line", () => {
+  assert.equal(T23_DISPATCH.MIN_OFFLOAD_LINE_THRESHOLD, 300);
+  assert.equal(T23_DISPATCH.DEFAULT_OFFLOAD_LINE_THRESHOLD, 500);
+  assert.equal(T23_DISPATCH.resolveOffloadPolicy({}).lineThreshold, 500);
+  assert.equal(T23_DISPATCH.resolveOffloadPolicy({ offloadLineThreshold: 120 }).lineThreshold, 300);
+  assert.equal(T23_DISPATCH.resolveOffloadPolicy({ offloadLineThreshold: 0 }).lineThreshold, 300);
+  assert.equal(T23_DISPATCH.resolveOffloadPolicy({ offloadLineThreshold: 120 }).offloadLineThreshold, 300);
+  assert.equal(T23_DISPATCH.resolveOffloadPolicy({ offloadLineThreshold: 800 }).lineThreshold, 800);
+  const policy = T23_DISPATCH.resolveOffloadPolicy({});
+  assert.equal(policy.scoutReadLinesThreshold, 3000);
+  assert.equal(policy.scoutReadFilesThreshold, 5);
+
+  const presetRaw = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, "../presets/default.preset.json"), "utf8")
+  );
+  assert.equal(presetRaw.lanes.scout.readOnly, true);
+  assert.equal(presetRaw.adapters.codebuddy.streamOutputFormat, "stream-json");
+  assert.equal(presetRaw.adapters.doubao.streamOutputFormat, "stream-json");
+  assert.ok(presetRaw.adapters.codebuddy.baseArgs.includes("json"));
+  assert.ok(presetRaw.adapters.doubao.baseArgs.includes("json"));
+
+  const out = captureLogs(() => printLanes(defaultCfg, ["framework", "preset"]));
+  assert.ok(
+    out.includes("Offload Policy: code >= 500 lines (min 300) | scout read >= 3000 lines or >= 5 files")
+  );
+});
+
+test("T23 selectCandidates free tier survives global cliPriority unless explicitly overridden", () => {
+  const cfg = {
+    defaultProfile: "quality",
+    cliPriority: ["paidcli", "freecli"],
+    adapters: {
+      paidcli: { models: { paid: "paid-1" } },
+      freecli: { models: { freeM: "free-1", paid2: "paid-2" } },
+    },
+    models: {
+      paid: { tier: "low", reasoningEffort: "low", contextWindow: "200k" },
+      paid2: { tier: "mid", reasoningEffort: "low", contextWindow: "200k" },
+      freeM: { tier: "free", reasoningEffort: "low", contextWindow: "200k" },
+    },
+    profiles: {
+      quality: { poolPriority: [], allowedTiers: [], downgradeEffort: false, capContext: "" },
+      drain: { poolPriority: ["paidcli"], allowedTiers: [], downgradeEffort: false, capContext: "" },
+    },
+  };
+  const lane = { cliPriority: ["paidcli", "freecli"], candidates: ["paid", "freeM"] };
+  const q1 = selectCandidates(lane, cfg, { attachments: [] }, {}).queue;
+  assert.equal(q1[0].tier, "free");
+  assert.equal(q1[0].cli, "freecli");
+
+  const lane2 = {
+    candidates: [
+      { cli: "paidcli", model: "paid" },
+      { cli: "freecli", model: "paid2" },
+      { cli: "freecli", model: "freeM" },
+    ],
+  };
+  const q2 = selectCandidates(lane2, cfg, { attachments: [] }, {}).queue;
+  assert.deepEqual(q2.map((c) => `${c.cli}:${c.model}`), [
+    "freecli:free-1",
+    "paidcli:paid-1",
+    "freecli:paid-2",
+  ]);
+
+  const qExplicit = selectCandidates(lane, cfg, { attachments: [], cliPriority: ["paidcli"] }, {}).queue;
+  assert.equal(qExplicit[0].cli, "paidcli");
+  const qDrain = selectCandidates(lane, cfg, { attachments: [], profile: "drain" }, {}).queue;
+  assert.equal(qDrain[0].cli, "paidcli");
+  const qCli = selectCandidates(lane, cfg, { attachments: [], cliFilter: "paidcli" }, {}).queue;
+  assert.ok(qCli.every((c) => c.cli === "paidcli"));
+});
+
+test("T23 parseArgs --prompt/--no-progress and buildPrompt readOnly/promptText variants", () => {
+  const parsed = parseArgs(["--lane", "scout", "--prompt", "定位 foo 定义", "--no-progress"]);
+  assert.equal(parsed.prompt, "定位 foo 定义");
+  assert.equal(parsed.noProgress, true);
+  assert.throws(() => parseArgs(["--prompt"]), /缺少值/);
+
+  const cand = { cli: "codebuddy", model: "hy4.1-flash", logicalModel: "hy4.1-flash-free" };
+  const ro = buildPrompt("/repo/.specs/a.md", 15, cand, { readOnly: true });
+  assert.equal(/[\r\n]/.test(ro), false);
+  assert.ok(ro.includes("文件路径:行号"));
+  assert.ok(ro.includes("压缩结论"));
+  assert.ok(ro.includes("codebuddy:hy4.1-flash-free->hy4.1-flash"));
+  assert.ok(ro.includes("严禁"));
+
+  const direct = buildPrompt(null, 15, cand, { promptText: "查找 main 入口", readOnly: true });
+  assert.ok(direct.includes("查找 main 入口"));
+  assert.ok(!direct.includes("null"));
+  const normal3 = buildPrompt("/repo/.specs/a.md", 15, cand);
+  assert.ok(normal3.includes("/repo/.specs/a.md"));
+});
+
+test("T23 resolveRuntimeStreamArgs only replaces json output flags when stream progress enabled", () => {
+  const adapter = { streamOutputFormat: "stream-json" };
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(
+      ["-p", "x", "--output-format", "json", "-o", "json", "--output-format", "text"],
+      adapter,
+      {}
+    ),
+    ["-p", "x", "--output-format", "stream-json", "-o", "stream-json", "--output-format", "text"]
+  );
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(["--output-format", "json"], adapter, { noProgress: true }),
+    ["--output-format", "json"]
+  );
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(["-o", "json"], adapter, { dryRun: true }),
+    ["-o", "json"]
+  );
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(["--output-format", "json"], {}, {}),
+    ["--output-format", "json"]
+  );
+});
+
+test("T23 extractStreamMetrics handles all specified multi-CLI event formats", () => {
+  const cases = [
+    [{ type: "usage_update", usage: { input_tokens: 10, output_tokens: 20 } }, 10, 20],
+    [{ type: "assistant", message: { usage: { input_tokens: 11, output_tokens: 21 } } }, 11, 21],
+    [{ type: "result", usage: { input_tokens: 12, output_tokens: 22 }, num_turns: 3 }, 12, 22],
+    [{ type: "assistant", message: { usage: { inputTokens: 13, outputTokens: 23 } } }, 13, 23],
+    [{ type: "result", result: { usage: { input_tokens: 14, output_tokens: 24 } } }, 14, 24],
+    [{ type: "step_finish", part: { tokens: { input: 15, output: 25 } } }, 15, 25],
+    [{ type: "turn.completed", usage: { input_tokens: 16, output_tokens: 26 } }, 16, 26],
+    [{ type: "message_end", message: { usage: { input: 17, output: 27 } } }, 17, 27],
+    [
+      {
+        type: "agent_end",
+        messages: [
+          { role: "assistant", usage: { input: 5, output: 8 } },
+          { role: "assistant", usage: { input: 13, output: 20 } },
+        ],
+      },
+      18,
+      28,
+    ],
+  ];
+  for (const [ev, inp, out] of cases) {
+    const m = T23_DISPATCH.extractStreamMetrics(ev);
+    assert.ok(m, JSON.stringify(ev));
+    assert.equal(m.inputTokens, inp);
+    assert.equal(m.outputTokens, out);
+  }
+  const delta = T23_DISPATCH.extractStreamMetrics({
+    type: "stream_event",
+    event: { type: "content_block_delta", delta: { type: "text_delta", text: "你好" } },
+  });
+  assert.equal(delta.text, "你好");
+  const res = T23_DISPATCH.extractStreamMetrics({
+    type: "result",
+    usage: { output_tokens: 30 },
+    num_turns: 4,
+  });
+  assert.equal(res.turns, 4);
+  assert.equal(T23_DISPATCH.extractStreamMetrics("not json"), null);
+  assert.equal(T23_DISPATCH.extractStreamMetrics({ type: "ping" }), null);
+});
+
+test("T23 createSpeedTracker computes measured tok/s, estimated ~tok/s, B/s and throttled progress", () => {
+  let now = 10000;
+  const measured = T23_DISPATCH.createSpeedTracker({
+    startMs: now,
+    now: () => now,
+    noProgress: true,
+  });
+  const line =
+    JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 100, output_tokens: 600 } } }) +
+    "\n";
+  const raw = Buffer.from(line, "utf8");
+  measured.push(raw.subarray(0, 19));
+  now += 10000;
+  measured.push(raw.subarray(19));
+  const s1 = measured.finish();
+  assert.equal(s1.inputTokens, 100);
+  assert.equal(s1.outputTokens, 600);
+  assert.equal(s1.tokensPerSec, 60);
+  assert.equal(s1.speedLabel, "60.0 tok/s");
+
+  let t2 = 0;
+  const est = T23_DISPATCH.createSpeedTracker({ startMs: 0, now: () => t2, noProgress: true });
+  est.push(JSON.stringify({ type: "stream_event", event: { delta: "abcd".repeat(20) } }) + "\n");
+  t2 = 2000;
+  const s2 = est.finish();
+  assert.equal(s2.outputTokens, 0);
+  assert.equal(s2.speedLabel, "~10.0 tok/s");
+
+  const bytesTracker = T23_DISPATCH.createSpeedTracker({
+    startMs: 0,
+    now: () => 1000,
+    noProgress: true,
+  });
+  bytesTracker.push("plain non-json line\n");
+  assert.match(bytesTracker.finish().speedLabel, /^\d+ B\/s$/);
+
+  const writes = [];
+  let t3 = 0;
+  const prog = T23_DISPATCH.createSpeedTracker({
+    startMs: 0,
+    now: () => t3,
+    isTTY: false,
+    writeProgress: (s) => writes.push(s),
+  });
+  prog.push(JSON.stringify({ type: "stream_event", event: { delta: "hello" } }) + "\n");
+  t3 = 5000;
+  prog.push(JSON.stringify({ type: "stream_event", event: { delta: " world" } }) + "\n");
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].includes("[Dispatch Progress]"));
+  t3 = 10000;
+  prog.push("\n");
+  assert.equal(writes.length, 2);
+
+  const ttyWrites = [];
+  let t4 = 0;
+  const tty = T23_DISPATCH.createSpeedTracker({
+    startMs: 0,
+    now: () => t4,
+    isTTY: true,
+    writeProgress: (s) => ttyWrites.push(s),
+  });
+  tty.push(JSON.stringify({ type: "stream_event", event: { delta: "hi" } }) + "\n");
+  t4 = 1500;
+  tty.tick();
+  tty.finish();
+  assert.ok(ttyWrites.some((w) => w.startsWith("\r")));
+  assert.equal(ttyWrites[ttyWrites.length - 1], "\n");
+
+  const quietWrites = [];
+  const quiet = T23_DISPATCH.createSpeedTracker({
+    isTTY: true,
+    noProgress: true,
+    writeProgress: (s) => quietWrites.push(s),
+  });
+  quiet.push("{\"type\":\"result\"}\n");
+  quiet.tick(true);
+  quiet.finish();
+  assert.deepEqual(quietWrites, []);
+});
+
+test("T23 runAdapterAsync streams output and returns ETIMEDOUT on timeout", async () => {
+  const tracker = T23_DISPATCH.createSpeedTracker({ noProgress: true });
+  const ok = await T23_DISPATCH.runAdapterAsync(
+    {
+      cmd: process.execPath,
+      args: [
+        "-e",
+        "console.log(JSON.stringify({type:'result',usage:{input_tokens:4,output_tokens:80},num_turns:1}));",
+      ],
+      shell: false,
+    },
+    { timeoutMs: 10000, onStdout: (text) => tracker.push(text) }
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.error, undefined);
+  const stats = tracker.finish();
+  assert.equal(stats.outputTokens, 80);
+  assert.match(stats.speedLabel, / tok\/s$/);
+
+  const to = await T23_DISPATCH.runAdapterAsync(
+    { cmd: process.execPath, args: ["-e", "setInterval(() => {}, 1000);"], shell: false },
+    { timeoutMs: 500 }
+  );
+  assert.ok(to.error, "expected timeout error");
+  assert.equal(to.error.code, "ETIMEDOUT");
+  assert.notEqual(to.status, 0);
+});
+
+test("T23 E2E CLI: --prompt without --spec streams speed summary/metrics and missing both exits 1", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const scriptPath = path.join(aux, "stream-fake.js");
+    fs.writeFileSync(
+      scriptPath,
+      [
+        '"use strict";',
+        'if (!process.argv.includes("stream-json")) process.exit(7);',
+        'console.log(JSON.stringify({ type: "result", usage: { input_tokens: 5, output_tokens: 100 }, num_turns: 2 }));',
+        'process.exit(0);',
+      ].join("\n"),
+      "utf8"
+    );
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath }]);
+    const rawCfg = JSON.parse(fs.readFileSync(cfg, "utf8"));
+    rawCfg.adapters.fake1.streamOutputFormat = "stream-json";
+    rawCfg.adapters.fake1.baseArgs = [scriptPath, "--output-format", "json"];
+    fs.writeFileSync(cfg, JSON.stringify(rawCfg, null, 2), "utf8");
+
+    const dispatchPath = path.resolve(
+      __dirname,
+      "../skills/multi-cli-agent-router/scripts/dispatch.js"
+    );
+    const baseArgs = [
+      dispatchPath,
+      "--lane",
+      "main",
+      "--dir",
+      repo,
+      "--config",
+      cfg,
+      "--no-cooldown",
+      "--no-auto-trust",
+    ];
+    const env = { ...process.env, USERPROFILE: aux, HOME: aux };
+    const missing = spawnSync(process.execPath, baseArgs, { cwd: repo, env, encoding: "utf8", shell: false });
+    assert.equal(missing.status, 1, missing.stderr);
+
+    const ok = spawnSync(process.execPath, [...baseArgs, "--prompt", "直接执行轻量任务"], {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+      shell: false,
+    });
+    assert.equal(ok.status, 0, `stdout=${ok.stdout}\nstderr=${ok.stderr}`);
+    assert.match(ok.stderr, /\[Dispatch Summary\] SUCCESS/);
+    assert.match(ok.stderr, /OutTokens=100 \| Speed=[\d.]+ tok\/s/);
+
+    const metricLines = fs
+      .readFileSync(path.join(aux, ".agent-router-metrics.jsonl"), "utf8")
+      .trim()
+      .split(/\r?\n/);
+    const lastMetric = JSON.parse(metricLines[metricLines.length - 1]);
+    assert.equal(lastMetric.inputTokens, 5);
+    assert.equal(lastMetric.outputTokens, 100);
+    assert.equal(lastMetric.turns, 2);
+    assert.ok(lastMetric.tokensPerSec > 0);
+    assert.ok(lastMetric.speedLabel.endsWith(" tok/s"));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

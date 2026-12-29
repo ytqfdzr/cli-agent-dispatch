@@ -1089,3 +1089,72 @@ test("batch ignorePaths auto-protects CLI metadata dirs, extractFailureReason su
     rmTmp(tmpRoot);
   }
 });
+
+// ---------------------------------------------------------------------------
+// T23: Speed extraction and --batch-status Speed display
+// ---------------------------------------------------------------------------
+
+test("T23 orchestrate parses Speed from task logs and shows it in batch status", async () => {
+  const tmpRoot = mkTmpRoot("speed-status");
+  try {
+    const runId = "t23-speed-run";
+    const runDir = path.join(tmpRoot, ".specs", ".runs", runId);
+    fs.mkdirSync(runDir, { recursive: true });
+    const logPath = path.join(runDir, "task-a.log");
+    fs.writeFileSync(
+      logPath,
+      [
+        "[Dispatch Progress] fake1:m1 | OutTokens=10 | Speed=1.0 tok/s | Elapsed=1.0s",
+        "\u001b[0m[Dispatch Summary] SUCCESS | ExecutedBy=fake1:m1 | Model=m1 | Duration=20s | OutTokens=1240 | Speed=62.0 tok/s",
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    assert.equal(orchestrate.extractSpeedFromLog(logPath), "62.0 tok/s");
+    assert.equal(
+      orchestrate.parseSpeedFromText("... | Speed=~40.0 tok/s | next=1"),
+      "~40.0 tok/s"
+    );
+    assert.equal(
+      orchestrate.parseSpeedFromText("... | Speed=256 B/s"),
+      "256 B/s"
+    );
+
+    const state = {
+      runId,
+      name: "speed-test",
+      manifestPath: path.join(tmpRoot, "manifest.json"),
+      baseCommit: "deadbeef",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      tasks: {
+        a: {
+          id: "a",
+          wave: 1,
+          status: "passed",
+          executedBy: "fake1:m1",
+          speed: "62.0 tok/s",
+          exitCode: 0,
+          changedFiles: [],
+          durationSec: 20,
+          logPath,
+          worktree: path.join(tmpRoot, "wt-a"),
+        },
+      },
+    };
+    fs.writeFileSync(path.join(runDir, "state.json"), JSON.stringify(state, null, 2), "utf8");
+    const lines = [];
+    const origLog = console.log;
+    console.log = (...args) => lines.push(args.join(" "));
+    try {
+      const code = await orchestrate.showBatchStatus(runId, {}, { workDir: tmpRoot });
+      assert.equal(code, 0);
+    } finally {
+      console.log = origLog;
+    }
+    const out = lines.join("\n");
+    assert.ok(out.includes("Speed"), out);
+    assert.ok(out.includes("62.0 tok/s"), out);
+  } finally {
+    rmTmp(tmpRoot);
+  }
+});

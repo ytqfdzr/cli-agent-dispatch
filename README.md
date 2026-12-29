@@ -2,7 +2,7 @@
 
 一个**零第三方依赖、声明式可扩展**的多 CLI 编程 Agent 协同路由引擎与标准 Agent Skill。
 
-通过将**顶层规划/终审（Antigravity Pro）**与**底层多 CLI 代码执行（CodeBuddy / Qoder / Qoder CN / CodeArts / Doubao / Codex / Claude / OpenCode / Pi / AGY / CommandCode 等）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
+通过将**顶层规划/终审**与**底层多 CLI 代码执行（CodeBuddy / Qoder / Qoder CN / CodeArts / Doubao / Codex / Claude / OpenCode / Pi / CommandCode 等）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
 
 ## 核心特性
 
@@ -13,7 +13,7 @@
 - **分层配置深度合并**：纯框架基准（`config.default.json`）→ 导入定位包（`extends`，只读底座 `[preset]`）→ 个人增量 `~/.agent-router.json`（`[user]`）→ 单项目覆盖 `.specs/router.config.json`（`[project]`）。
 - **可插拔门禁 Hooks**：支持 `preDispatch`（防主分支误操作）与 `postVerify`（本地跑测试防外部模型谎报通过）。
 - **多波次 DAG 并发编排**：`--batch <manifest>` 按 `dependsOn` 自动分波次并行调度，跨 CLI 错峰分摊（`spread` + `maxPerCli` + 共享冷却锁），每个任务隔离在独立 `git worktree` / 分支，下游经只读快照继承上游且**默认不自动合并至主分支**；`writablePaths` 越界拦截（退出码 `25`/`26`/`27`），支持 `--dry-run`、断点续跑、状态查看、冲突检查与清理。详见 [docs/parallel-dispatch.md](docs/parallel-dispatch.md) 与 ROS 2 范例 [examples/batch.ros2.example.json](examples/batch.ros2.example.json)。
-- **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、多格式 JSON/NDJSON 结果识别（CodeBuddy/Claude/Doubao `result`、CodeArts/OpenCode `step_finish`、Pi `agent_end`、Codex `turn.completed`、AGY `status` 信封）、`exit=0` 认证/额度/模型错误伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
+- **故障冷却与伪成功拦截**：支持平台级（`<cli>:*`）与模型级自动冷却、多格式 JSON/NDJSON 结果识别（CodeBuddy/Claude/Doubao `result`、CodeArts/OpenCode `step_finish`、Pi `agent_end`、Codex `turn.completed`）、`exit=0` 认证/额度/模型错误伪成功拦截，以及 `--exclude-cli` / `--exclude-model` 运行时熔断排除。
 - **零依赖可视化配置台**：全局安装后在任意目录运行 `agent-router-tui` 即可打开独立于 `skills/` 的终端配置界面（0 额外 Skill Token），涵盖 4 大视图（平台与映射、模型与泳道、策略与冷却、目录信任），支持定位包一键导入/脱敏导出、两阶段无头探活、多 CLI 目录信任批量管理与中/英双语切换。
 
 ## 纯框架与模型定位解耦
@@ -62,7 +62,7 @@
     ```bash
     npx skills add ytqfdzr/cli-agent-dispatch --skill multi-cli-agent-router
     ```
-    或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.gemini/config/skills/`），通过手写 `~/.agent-router.json` 的 `extends` 或 `--preset <path>` 引入定位包。
+    或将 `skills/multi-cli-agent-router/` 复制到全局技能目录（如 `~/.agents/skills/`），通过手写 `~/.agent-router.json` 的 `extends` 或 `--preset <path>` 引入定位包。
   - **本地克隆仓库开发运行**（仅限仓库根目录）：
     ```bash
     git clone https://github.com/ytqfdzr/cli-agent-dispatch.git
@@ -87,12 +87,10 @@
 | **OpenCode** | `✓` | TUI 一键预设 | 已真机实测 `v2.3.0`（`opencode run --auto --format json`/`-f` 附件 `--` 分隔/NDJSON 识别/规避无 `--variant` 坑点/免目录信任） |
 | **Pi** | `✓` | TUI 一键预设 | 已真机实测 `1.8.0`（`-p --mode json --no-session --approve --thinking`/`@file` 附件/NDJSON `agent_end` 与 `exit=0` `stopReason:"error"` 伪成功拦截） |
 | **Codex CLI** | `✓` | 默认定位包内置 | 已真机实测 `0.152.0`（`codex exec -c approval_policy=never` / `effortTemplate` / `--skip-git-repo-check` / JSONL 识别 / 无损 TOML 目录信任驱动） |
-| **Antigravity CLI (agy)** | `✓` | TUI 一键预设 | 已真机实测 `1.6.4`（`-p --output-format json` / 基础模型名防 `--effort` 冲突 / `status` 信封识别 / `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces` 信任驱动） |
 | **CommandCode CLI** | `✓` | TUI 一键预设 | 已真机实测 `1.100.3`（`commandcode -p --yolo -t --output-format json` / 混合文本+NDJSON `result` 与 `run_error` 识别 / 分模型 `--effort` 自动夹紧 / `~/.commandcode/trusted-projects.json` 声明式信任；禁止用 `cmd` 别名） |
-| **Gemini CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
 | **自定义 CLI** | `?` | TUI / 声明式配置 | 在 `agent-router-tui` 按 `a` 选自定义模板，经“存在性 + 隔离无头探活”两阶段校验后按需接入 |
 
-> 适配说明：以上标注 `✓` 的 11 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Qoder CN / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI 可在 `agent-router-tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
+> 适配说明：以上标注 `✓` 的 10 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Qoder CN / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / CommandCode CLI 可在 `agent-router-tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
 
 ### 3. 环境体检与查看泳道
 ```bash
@@ -114,10 +112,10 @@ npm run tui
 
 | 视图 | 核心能力与常用快捷键 |
 | :--- | :--- |
-| **Tab 1：平台与映射** | 管理 CLI 适配器：按 `a` 从内置预设（OpenCode / CodeBuddy / Qoder / Qoder (CN) / Huawei CodeArts / Doubao CLI / Claude Code / Codex CLI / Antigravity CLI (agy) / CommandCode CLI / Gemini CLI / Pi / 自定义）新增，按 `e` 编辑、`Space` 启停、`d` 删除、`t` 执行两阶段无头探活（存在性 + 隔离无头调用，返回 `PASS`/`WARN`/`FAIL`）、`m` 进入逻辑模型到平台 ID 的映射子视图；按 `j`/`k`（或 `J`/`K`）上移/下移平台优先级、`p` 置顶为 `#1`、`R` 恢复默认 |
+| **Tab 1：平台与映射** | 管理 CLI 适配器：按 `a` 从内置预设（OpenCode / CodeBuddy / Qoder / Qoder (CN) / Huawei CodeArts / Doubao CLI / Claude Code / Codex CLI / Pi / CommandCode CLI / 自定义）新增，按 `e` 编辑、`Space` 启停、`d` 删除、`t` 执行两阶段无头探活（存在性 + 隔离无头调用，返回 `PASS`/`WARN`/`FAIL`）、`m` 进入逻辑模型到平台 ID 的映射子视图；按 `j`/`k`（或 `J`/`K`）上移/下移平台优先级、`p` 置顶为 `#1`、`R` 恢复默认 |
 | **Tab 2：模型与泳道** | 按 `M` 在“泳道与候选”和“逻辑模型目录”之间切换，支持增删改泳道与候选、`j`/`k`（或 `J`/`K`）调序、`p` 置顶、单泳道参数覆写（标 `*`），并在底部实时预览生效回退链与过滤/冷却状态 |
-| **Tab 3：策略与冷却** | 按 `Enter` 设为默认策略、`a`/`e` 新建或编辑策略、`c`/`C` 清除单个或全部冷却记录、`i` 一键导入定位包、`x` 导出脱敏定位包 |
-| **Tab 4：目录信任** | 跨 CLI 批量管理工作目录信任，避免无头派单触发“文件夹未被信任”。内置 **7 个驱动**：CodeArts、CodeBuddy、Qoder、Qoder (CN)、Claude Code、Codex（无损 TOML 编辑）、Gemini CLI，并支持自定义适配器声明 `adapters.<name>.trust`（`json-array` / `json-map` / `json-nested-bool` / `json-project-record`）。自动识别精确信任、父目录继承信任与损坏配置保护；按 `Space` 勾选、`a` 全选/全不选、`e` 修改目标目录、`u` 切上级目录（便于为多个 `git worktree` 统一信任父目录）、`Enter` 批量应用信任、`x` 批量取消信任 |
+| **Tab 3：策略与冷却** | 按 `Enter` 设为默认策略、`a`/`e` 新建或编辑策略、`o` 设定外派写码行数阈值（≥ 300 行）与侦察阅读阈值、`c`/`C` 清除单个或全部冷却记录、`i` 一键导入定位包、`x` 导出脱敏定位包 |
+| **Tab 4：目录信任** | 跨 CLI 批量管理工作目录信任，避免无头派单触发“文件夹未被信任”。内置 **6 个驱动**：CodeArts、CodeBuddy、Qoder、Qoder (CN)、Claude Code、Codex（无损 TOML 编辑），并支持自定义适配器声明 `adapters.<name>.trust`（`json-array` / `json-map` / `json-nested-bool` / `json-project-record`）。自动识别精确信任、父目录继承信任与损坏配置保护；按 `Space` 勾选、`a` 全选/全不选、`e` 修改目标目录、`u` 切上级目录（便于为多个 `git worktree` 统一信任父目录）、`Enter` 批量应用信任、`x` 批量取消信任 |
 
 #### 主题与字形
 
@@ -147,7 +145,10 @@ agent-router --lane main --profile budget --spec .specs/T2-crud.md
 # 熔断试探：临时排除指定 CLI 或模型（逗号分隔，可重复传入）
 agent-router --lane main --spec .specs/T1-auth.md --exclude-cli codebuddy --exclude-model deepseek-flash-1214
 
-# 干跑预览完整回退链与实际渲染命令
+# 轻量只读侦察（免创建 SPEC 文件，免费模型自动免受全局 cliPriority 挤占）
+agent-router --lane scout --prompt "扫描 src/ 目录并提取核心入口文件路径与行号"
+
+# 干跑预览完整回退链与实际渲染命令（正式运行时在 stderr 实时展示 tok/s 速度，--no-progress 可关闭）
 agent-router --lane main --spec .specs/T1-auth.md --dry-run
 
 # 多波次 DAG 并发：干跑预览波次 / 路由 / {slot} 环境（范例为 ROS 2 Python + C++ 3 波次菱形 DAG）
@@ -270,7 +271,7 @@ agent-router --batch-cleanup <runId> [--force]
 
 本工具在无头调用外部 CLI 时会启用自动执行参数（如 `-y` / `--yolo` / `--auto` / `--permission-mode always_allow` / `--permission-mode bypassPermissions` / `-c approval_policy=never` / `--approve` / `--dangerously-skip-permissions`）。**强烈建议**：
 1. 任何并发或高风险改码任务务必使用 `git worktree` 独立目录与独立分支隔离。
-2. 保持默认禁止外部 CLI 执行 `git commit` / `git push` 的配置；对于无命令级黑名单的 CLI（如 `codearts run`、`doubao`、`opencode`、`pi`、`codex`、`agy`、`commandcode`），请在项目 `AGENTS.md` 或 `hooks.postVerify` 中做好权限与校验兜底。
+2. 保持默认禁止外部 CLI 执行 `git commit` / `git push` 的配置；对于无命令级黑名单的 CLI（如 `codearts run`、`doubao`、`opencode`、`pi`、`codex`、`commandcode`），请在项目 `AGENTS.md` 或 `hooks.postVerify` 中做好权限与校验兜底。
 
 ## License
 

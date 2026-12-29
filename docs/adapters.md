@@ -1,6 +1,6 @@
 # 各 CLI 适配器无头调用与避坑手册
 
-本文面向人类用户，记录 `multi-cli-agent-router` 内置 CLI（CodeBuddy / Qoder（国际版）/ Qoder CN（国内版）/ Huawei CodeArts / Doubao CLI / Codex CLI）与 TUI 一键预设 CLI（Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI）的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
+本文面向人类用户，记录 `multi-cli-agent-router` 内置 CLI（CodeBuddy / Qoder（国际版）/ Qoder CN（国内版）/ Huawei CodeArts / Doubao CLI / Codex CLI）与 TUI 一键预设 CLI（Claude Code / OpenCode / Pi / CommandCode CLI）的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
 
 ## 1. 核心内置 CLI 能力与无头参数对比
 
@@ -208,9 +208,7 @@ export CODEARTS_CLI_SK="your-sk"
 - **关键坑点（`exit=0` 伪成功）**：上游 API 返回 400/401/429（例如 `model_not_supported`、`model_deprecated`）时，`pi` 仍以 **退出码 `0`** 结束，并在 NDJSON 的 `message_end` / `agent_end` 中写入 `"stopReason":"error"` 与 `"errorMessage"`。路由器已在 `dispatch.js`（`isPseudoSuccessError`）与 `cli-probe.js`（`isStructuredJsonSuccess`）中识别 `agent_end` / `message_end` 的 `stopReason`，确保正常 `"stop"` 判 `PASS`、`"error"` 判 `WARN`/触发回退，绝不误判成功。
 - 使用 `pi --list-models` 查看当前账号可用模型（如 `github-copilot-auto/auto`），使用 `pi auth check --provider <name>` 检查鉴权状态。
 
-## 7. Codex CLI 与 Antigravity CLI (`agy`) 无头接入与避坑清单
-
-### 7.1 Codex CLI（实测 `0.152.0`）
+## 7. Codex CLI 无头接入与避坑清单（实测 `0.152.0`）
 
 - 预设无头命令：`codex exec --model {model} -C {workDir} --sandbox workspace-write -c approval_policy=never --skip-git-repo-check --ephemeral --json [-c model_reasoning_effort={effort}] [-i <file> --] "<prompt>"`。
 - **坑点 1（`--ask-for-approval` 不能放在 `exec` 之后）**：`codex exec --ask-for-approval never` 会以 `exit=2` 报 `unexpected argument '--ask-for-approval' found`（该参数仅属顶层 `codex` 而非 `codex exec`）；`codex exec` 应改用 `-c approval_policy=never` 声明式关闭审批。
@@ -219,16 +217,6 @@ export CODEARTS_CLI_SK="your-sk"
 - **坑点 4（JSONL 事件识别）**：`codex exec --json` 成功输出 NDJSON 含 `{"type":"turn.completed","usage":{...}}`；失败（`exit 1`）含 `{"type":"error",...}` 与 `{"type":"turn.failed","error":{...}}`。路由器已在 `cli-probe.js`（`isStructuredJsonSuccess`）与 `dispatch.js`（`isPseudoSuccessError` / 冷却正则）中识别 `turn.completed` / `turn.failed`。
 - **图片附件**：`-i <file>`（`attachFlag: "-i"`），带附件且为位置参数提示时路由器自动补 `--` 再追加 prompt。
 - **目录信任**：内置 `~/.codex/config.toml` 无损 TOML 驱动，无需修改 `trust-manager.js`。
-
-### 7.2 Antigravity CLI（`agy`，实测 `1.6.4`）
-
-- 安装与路径：通过官方脚本安装后位于 Windows `%LOCALAPPDATA%\agy\bin\agy.exe`（原生 `.exe`，`resolveSpawnSpec` 直接无 shell 启动）；使用 `agy login --status` 检查登录状态（与 Antigravity App 共享统一 OAuth 登录态）。
-- 预设无头命令：`agy -p {prompt} --model {model} --dangerously-skip-permissions --output-format json [--effort {effort}]`（`positionalPrompt: false`，`attachFlag: ""`，`contextFlag: ""`）。
-- **关键坑点（`--model` 档位后缀与 `--effort` 冲突）**：`agy models` 列出的完整 slug 通常带有思考档位后缀（如 `gemini-4-hydrogen-medium`、`gemini-4-neon-high`、`claude-sonnet-5-5-high`），若同时传入不同的 `--effort` 值会直接以 `exit 1` 报错 `--model gemini-4-hydrogen-medium conflicts with --effort=high`。因此启用 `effortFlag: "--effort"` 时，模型映射应使用**不带档位后缀的基础模型名**（如 `gemini-4-hydrogen`、`gemini-4-neon`、`gemini-4-carbon`、`gemini-helium`、`claude-opus-5-5`、`claude-sonnet-5-5`），实测可与 `--effort low|medium|high|xhigh` 及 `budget` 降档无缝配合；若使用固定档位模型（如 `gemini-pro-orchestrator-neon`），请将 `effortFlag` 置空或配置对应 `supportedEfforts`。
-- **单 JSON 信封**：`--output-format json` 返回单个 JSON——成功为 `{"conversation_id":"...","status":"SUCCESS","response":"...","duration_seconds":...,"num_turns":1,"usage":{...}}`；失败（`exit 1`）为 `{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection ..."}`。路由器已识别 `status: "SUCCESS"|"ERROR"` 信封，并纳入 `WARN` 与额度正则。
-- **NDJSON 信封**：`--output-format stream-json` 末尾事件为 `{"event":"result","result":{"status":"SUCCESS",...}}`，同样可通过 `event === "result"` 判定成功/失败。
-- **声明式目录信任**：官方 `settings.json` 位于 `~/.gemini/antigravity-cli/settings.json`，字段 `"trustedWorkspaces": string[]`；适配器在 `trust` 中声明 `json-array` 驱动（`keyPath: ["trustedWorkspaces"]`、`pathStyle: "native"`），无缝复用 `trust-manager.js` 的自定义驱动机制，无需修改 `trust-manager.js`。
-- **实测要点**：`--dangerously-skip-permissions` 在新建临时目录中可直接读写文件（无需目录信任弹窗）并返回 `status: "SUCCESS"`；原生不支持 `--max-turns` 与 `--disallowed-tools`，由 Prompt 铁律与 `hooks.postVerify` 兜底。
 
 ## 8. CommandCode CLI (`commandcode`) 实测接入与避坑（实测 `1.100.3`）
 
@@ -260,9 +248,9 @@ export CODEARTS_CLI_SK="your-sk"
   ```
   写入时保留已有顶层字段（如 `legacy`），取消信任时仅删除目标项目 key，不破坏其他项目记录。
 
-## 9. 接入其他自定义 CLI（`codex` / `gemini` 等）
+## 9. 接入其他自定义 CLI
 
 1. 运行 `npm run tui` 打开独立于 `skills/` 的零依赖配置台（0 额外 Skill Token）。
-2. 在平台页一键选择内置预设（`opencode` / `claude` / `codex` / `gemini` / `commandcode` / 自定义）并保存到目标配置层（全局 `~/.agent-router.json` 或项目 `.specs/router.config.json`）。
+2. 在平台页一键选择内置预设（`opencode` / `claude` / `codex` / `pi` / `commandcode` / 自定义）并保存到目标配置层（全局 `~/.agent-router.json` 或项目 `.specs/router.config.json`）。
 3. 执行两阶段探活：先检查可执行文件是否存在与版本（presence 阶段），再以最小提示词无头调用验证参数、模型与鉴权（probe 阶段，结果区分 `PASS` / `WARN` / `FAIL`）。
 4. 在 `adapters.<cli>.models` 中配置逻辑模型到平台模型 ID 的映射（支持字符串或带 `id`/档位覆盖的对象），再运行 `npm run lanes` 与 `npm run doctor` 核对生效链与可执行状态。

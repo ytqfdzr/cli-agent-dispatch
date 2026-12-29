@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -11,14 +11,52 @@ const SKILL_DIR = path.resolve(__dirname, "..");
 const trustManager = require("./trust-manager.js");
 
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 
 const PLATFORM_COOLDOWN_RE =
-  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required|Authentication failed|Your API key has expired|cmdc login|cmd login|qodercli login|pricingUrl|"error_code":"112")/i;
+  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|Authentication failed|Your API key has expired|cmdc login|cmd login|qodercli login|pricingUrl|"error_code":"112")/i;
 
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
 const EFFORT_RANK = { off: 0, none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+const MIN_OFFLOAD_LINE_THRESHOLD = 300;
+const DEFAULT_OFFLOAD_LINE_THRESHOLD = 500;
+const DEFAULT_SCOUT_READ_LINES_THRESHOLD = 3000;
+const DEFAULT_SCOUT_READ_FILES_THRESHOLD = 5;
+const DEFAULT_MAX_BUFFER = 50 * 1024 * 1024;
+
+function resolveOffloadPolicy(cfg) {
+  const safeCfg = isPlainObject(cfg) ? cfg : {};
+  const rawOffload = Number(safeCfg.offloadLineThreshold);
+  const offloadLineThreshold =
+    safeCfg.offloadLineThreshold !== null &&
+    safeCfg.offloadLineThreshold !== "" &&
+    Number.isFinite(rawOffload)
+      ? Math.max(MIN_OFFLOAD_LINE_THRESHOLD, Math.floor(rawOffload))
+      : DEFAULT_OFFLOAD_LINE_THRESHOLD;
+  const rawLines = Number(safeCfg.scoutReadLinesThreshold);
+  const rawFiles = Number(safeCfg.scoutReadFilesThreshold);
+  const scoutReadLinesThreshold =
+    safeCfg.scoutReadLinesThreshold !== null &&
+    safeCfg.scoutReadLinesThreshold !== "" &&
+    Number.isFinite(rawLines) &&
+    rawLines > 0
+      ? Math.floor(rawLines)
+      : DEFAULT_SCOUT_READ_LINES_THRESHOLD;
+  const scoutReadFilesThreshold =
+    safeCfg.scoutReadFilesThreshold !== null &&
+    safeCfg.scoutReadFilesThreshold !== "" &&
+    Number.isFinite(rawFiles) &&
+    rawFiles > 0
+      ? Math.floor(rawFiles)
+      : DEFAULT_SCOUT_READ_FILES_THRESHOLD;
+  const policy = { lineThreshold: offloadLineThreshold, scoutReadLinesThreshold, scoutReadFilesThreshold };
+  Object.defineProperties(policy, {
+    offloadLineThreshold: { value: offloadLineThreshold, enumerable: false },
+    codeLineThreshold: { value: offloadLineThreshold, enumerable: false },
+  });
+  return policy;
+}
 
 function clampEffortToSupported(effort, supportedEfforts) {
   if (
@@ -180,6 +218,7 @@ function parseArgs(argv) {
   const valueFlags = {
     "--lane": (v) => (args.lane = v),
     "--spec": (v) => (args.spec = v),
+    "--prompt": (v) => (args.prompt = v),
     "--dir": (v) => (args.dir = v),
     "--cli": (v) => (args.cliFilter = v),
     "--profile": (v) => (args.profile = v),
@@ -260,6 +299,7 @@ function parseArgs(argv) {
     "--no-cooldown": () => (args.noCooldown = true),
     "--skip-hooks": () => (args.skipHooks = true),
     "--dry-run": () => (args.dryRun = true),
+    "--no-progress": () => (args.noProgress = true),
     "--list-lanes": () => (args.listLanes = true),
     "--doctor": () => (args.doctor = true),
     "--no-auto-trust": () => (args.noAutoTrust = true),
@@ -514,8 +554,24 @@ function selectCandidates(laneCfg, cfg, opts, cooldowns) {
   }
 
   const poolPriority = resolveEffectivePlatformPriority(safeCfg, profile, safeOpts);
+  const hasExplicitCliPriority =
+    Array.isArray(safeOpts.cliPriority) && safeOpts.cliPriority.length > 0;
+  const hasProfilePoolPriority =
+    Array.isArray(profile.poolPriority) && profile.poolPriority.length > 0;
+  const onlyGlobalCliPriority =
+    poolPriority.length > 0 &&
+    !hasExplicitCliPriority &&
+    !hasProfilePoolPriority &&
+    !safeOpts.cliFilter &&
+    Array.isArray(safeCfg.cliPriority) &&
+    safeCfg.cliPriority.length > 0;
   const indexed = list.map((item, idx) => ({ item, idx }));
   indexed.sort((a, b) => {
+    if (onlyGlobalCliPriority) {
+      const aFree = a.item.tier === "free";
+      const bFree = b.item.tier === "free";
+      if (aFree !== bFree) return aFree ? -1 : 1;
+    }
     if (poolPriority.length > 0) {
       const pa = poolPriority.indexOf(a.item.cli);
       const pb = poolPriority.indexOf(b.item.cli);
@@ -558,7 +614,7 @@ function resolveTuning(candidate, profile, opts) {
   return { effort, context };
 }
 
-function buildPrompt(specPath, maxTurns, candidate) {
+function buildPrompt(specPath, maxTurns, candidate, opts) {
   let modelTag = "<cli>:<model>";
   if (candidate) {
     modelTag =
@@ -566,7 +622,534 @@ function buildPrompt(specPath, maxTurns, candidate) {
         ? `${candidate.cli}:${candidate.logicalModel}->${candidate.model}`
         : `${candidate.cli}:${candidate.model}`;
   }
+  const safeOpts = opts || {};
+  const hasPromptText =
+    typeof safeOpts.promptText === "string" && safeOpts.promptText.trim().length > 0;
+  const cleanInline = (s) => String(s == null ? "" : s).replace(/[\r\n]+/g, " ").trim();
+  if (safeOpts.readOnly) {
+    const target = hasPromptText
+      ? cleanInline(safeOpts.promptText)
+      : `侦察任务书 ${cleanInline(specPath) || "<task>"} 及相关代码`;
+    return `只读侦察任务：${target}。铁律: 1. 严禁创建、修改或删除任何文件，严禁执行任何写操作与 git commit 或 git push，只允许只读检索、阅读与分析; 2. 必须输出精确的 文件路径:行号 坐标与压缩结论，严禁大段贴源码; 3. 距离 maxTurns (${maxTurns}) 仅剩 5 轮仍未完成时，立刻停止探索并输出已有结论; 4. 最终报告必须明确注明使用的模型型号 (${modelTag})，回复保持精简。`;
+  }
+  if (hasPromptText) {
+    return `请执行以下任务：${cleanInline(safeOpts.promptText)}（优先自行并发读取目标与只读参考源码理清实现细节，同文件多处改动合并写入）。铁律: 1. 严禁修改只读参考文件与越界文件，发现只读契约缺失或类型冲突立即停手; 2. 严禁执行 git commit 或 git push; 3. 累计编译或测试失败达 3 次立即停手输出堆栈，严禁篡改或删除测试断言; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）; 5. 完成后必须运行验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`;
+  }
   return `严格按照任务书 ${specPath} 执行开发与验收（优先自行并发读取目标与只读参考源码理清实现细节，同文件多处改动合并写入）。铁律: 1. 严禁修改只读参考文件与越界文件，发现只读契约缺失或类型冲突立即停手; 2. 严禁执行 git commit 或 git push; 3. 累计编译或测试失败达 3 次立即停手输出堆栈，严禁篡改或删除测试断言; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）; 5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`;
+}
+
+function resolveRuntimeStreamArgs(args, adapter, opts) {
+  const list = Array.isArray(args) ? args.slice() : [];
+  const safeOpts = opts || {};
+  const format = adapter && adapter.streamOutputFormat;
+  if (safeOpts.noProgress || safeOpts.dryRun || !format) return list;
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const cur = list[i];
+    const next = list[i + 1];
+    if ((cur === "--output-format" || cur === "-o") && next === "json") {
+      out.push(cur, format);
+      i++;
+    } else if (cur === "--output-format=json") {
+      out.push(`--output-format=${format}`);
+    } else if (cur === "-o=json") {
+      out.push(`-o=${format}`);
+    } else {
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+function toFiniteNumber(v) {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function extractUsageNumbers(u) {
+  if (!isPlainObject(u)) return {};
+  const inputTokens = toFiniteNumber(
+    u.input_tokens !== undefined ? u.input_tokens
+      : u.inputTokens !== undefined ? u.inputTokens
+        : u.prompt_tokens !== undefined ? u.prompt_tokens
+          : u.promptTokens !== undefined ? u.promptTokens
+            : u.input
+  );
+  const outputTokens = toFiniteNumber(
+    u.output_tokens !== undefined ? u.output_tokens
+      : u.outputTokens !== undefined ? u.outputTokens
+        : u.completion_tokens !== undefined ? u.completion_tokens
+          : u.completionTokens !== undefined ? u.completionTokens
+            : u.output
+  );
+  const out = {};
+  if (inputTokens !== undefined) out.inputTokens = inputTokens;
+  if (outputTokens !== undefined) out.outputTokens = outputTokens;
+  return out;
+}
+
+function extractContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let out = "";
+  for (const block of content) {
+    if (typeof block === "string") out += block;
+    else if (isPlainObject(block) && typeof block.text === "string") out += block.text;
+  }
+  return out;
+}
+
+function extractDeltaText(container) {
+  if (!isPlainObject(container)) return "";
+  const d = container.delta;
+  if (typeof d === "string") return d;
+  if (isPlainObject(d)) {
+    if (typeof d.text === "string") return d.text;
+    if (typeof d.content === "string") return d.content;
+  }
+  if (isPlainObject(container.event) && container !== container.event) {
+    const nested = extractDeltaText(container.event);
+    if (nested) return nested;
+  }
+  return "";
+}
+
+function extractStreamMetrics(event) {
+  let ev = event;
+  if (typeof ev === "string") {
+    try { ev = JSON.parse(ev); } catch { return null; }
+  }
+  if (!isPlainObject(ev)) return null;
+  const inner = isPlainObject(ev.event) ? ev.event : null;
+  const type = String(ev.type || (inner && inner.type) || "");
+  const partTokens = isPlainObject(ev.part) && isPlainObject(ev.part.tokens)
+    ? ev.part.tokens
+    : isPlainObject(ev.tokens) ? ev.tokens : null;
+
+  const usageCandidates = [
+    ev.usage,
+    isPlainObject(ev.message) ? ev.message.usage : null,
+    isPlainObject(ev.result) ? ev.result.usage : null,
+    isPlainObject(ev.response) ? ev.response.usage : null,
+    partTokens,
+    inner && inner.usage,
+    inner && isPlainObject(inner.message) ? inner.message.usage : null,
+    inner && isPlainObject(inner.delta) ? inner.delta.usage : null,
+    inner && isPlainObject(inner.response) ? inner.response.usage : null,
+  ];
+  let tokens = {};
+  for (const u of usageCandidates) {
+    const found = extractUsageNumbers(u);
+    if (found.inputTokens !== undefined || found.outputTokens !== undefined) {
+      tokens = found;
+      break;
+    }
+  }
+  if (tokens.inputTokens === undefined && tokens.outputTokens === undefined && /usage/i.test(type)) {
+    tokens = extractUsageNumbers(ev);
+  }
+
+  let inputTokens = tokens.inputTokens;
+  let outputTokens = tokens.outputTokens;
+  if (type === "agent_end" && Array.isArray(ev.messages)) {
+    let sumIn = 0;
+    let sumOut = 0;
+    let hasIn = false;
+    let hasOut = false;
+    for (const msg of ev.messages) {
+      const mu = isPlainObject(msg) ? extractUsageNumbers(msg.usage) : {};
+      if (mu.inputTokens !== undefined) { sumIn += mu.inputTokens; hasIn = true; }
+      if (mu.outputTokens !== undefined) { sumOut += mu.outputTokens; hasOut = true; }
+    }
+    if (hasIn) inputTokens = sumIn;
+    if (hasOut) outputTokens = sumOut;
+  }
+
+  const deltaText =
+    extractDeltaText(ev) ||
+    (inner ? extractDeltaText(inner) : "") ||
+    (type.includes("delta") && typeof ev.text === "string" ? ev.text : "") ||
+    (inner && typeof inner.text === "string" && String(inner.type || "").includes("delta") ? inner.text : "");
+
+  let messageText = "";
+  if (isPlainObject(ev.message)) messageText = extractContentText(ev.message.content);
+  if (!messageText && Array.isArray(ev.content)) messageText = extractContentText(ev.content);
+  if (!messageText && inner && isPlainObject(inner.message)) messageText = extractContentText(inner.message.content);
+  if (!messageText && type === "result" && typeof ev.result === "string") messageText = ev.result;
+
+  const turns = toFiniteNumber(
+    ev.num_turns !== undefined ? ev.num_turns
+      : ev.numTurns !== undefined ? ev.numTurns
+        : ev.turns !== undefined ? ev.turns
+          : inner ? (inner.num_turns !== undefined ? inner.num_turns : inner.numTurns) : undefined
+  );
+
+  const mode =
+    type === "result" || type === "turn.completed" || type === "agent_end"
+      ? "total"
+      : type === "usage_update" || type.includes("usage_update")
+        ? "cumulative"
+        : partTokens
+          ? "step"
+          : "message";
+
+  const out = {};
+  if (inputTokens !== undefined) out.inputTokens = inputTokens;
+  if (outputTokens !== undefined) out.outputTokens = outputTokens;
+  if (turns !== undefined) out.turns = turns;
+  const text = deltaText || messageText;
+  if (text) out.text = text;
+  Object.defineProperties(out, {
+    deltaText: { value: deltaText, enumerable: false },
+    messageText: { value: messageText, enumerable: false },
+    mode: { value: mode, enumerable: false },
+    type: { value: type, enumerable: false },
+  });
+  if (Object.keys(out).length === 0) return null;
+  return out;
+}
+
+function createSpeedTracker(meta) {
+  const opts = isPlainObject(meta) ? meta : typeof meta === "string" ? { label: meta } : {};
+  const nowFn = typeof opts.now === "function" ? opts.now : () => Date.now();
+  const startMs = Number.isFinite(opts.startMs) ? opts.startMs : nowFn();
+  const charsPerToken =
+    Number.isFinite(opts.charsPerToken) && opts.charsPerToken > 0 ? opts.charsPerToken : 4;
+  const stream = opts.stream || opts.stderr || process.stderr;
+  const writeOut =
+    typeof opts.writeProgress === "function"
+      ? opts.writeProgress
+      : (s) => { if (stream && typeof stream.write === "function") stream.write(s); };
+  const isTTY = opts.isTTY !== undefined ? Boolean(opts.isTTY) : Boolean(stream && stream.isTTY);
+  const noProgress = Boolean(opts.noProgress);
+  const label = opts.label || "";
+
+  let lineBuf = Buffer.alloc(0);
+  let bytes = 0;
+  let deltaChars = 0;
+  let messageChars = 0;
+  let accInput = 0;
+  let accOutput = 0;
+  let hasAccInput = false;
+  let hasAccOutput = false;
+  let cumInput = 0;
+  let cumOutput = 0;
+  let hasCumInput = false;
+  let hasCumOutput = false;
+  let reportedInput = null;
+  let reportedOutput = null;
+  let turnCount = 0;
+  let turnsFromEvent = false;
+  let lastProgressAt = -Infinity;
+  let ttyLineOpen = false;
+  let timer = null;
+  let finished = false;
+
+  const currentInput = () =>
+    reportedInput !== null ? reportedInput : hasAccInput ? accInput : hasCumInput ? cumInput : 0;
+  const currentOutput = () =>
+    reportedOutput !== null
+      ? reportedOutput
+      : hasAccOutput ? accOutput : hasCumOutput ? cumOutput : 0;
+
+  function applyEvent(ev) {
+    const m = extractStreamMetrics(ev);
+    if (!m) return null;
+    const mode = m.mode || "message";
+    if (m.inputTokens !== undefined) {
+      if (mode === "total") reportedInput = m.inputTokens;
+      else if (mode === "cumulative") { cumInput = m.inputTokens; hasCumInput = true; }
+      else { accInput += m.inputTokens; hasAccInput = true; }
+    }
+    if (m.outputTokens !== undefined) {
+      if (mode === "total") reportedOutput = m.outputTokens;
+      else if (mode === "cumulative") { cumOutput = m.outputTokens; hasCumOutput = true; }
+      else { accOutput += m.outputTokens; hasAccOutput = true; }
+    }
+    if (m.deltaText) deltaChars += m.deltaText.length;
+    else if (m.messageText && mode === "message" && m.type === "assistant") {
+      messageChars = Math.max(messageChars, m.messageText.length);
+    }
+    if (m.turns !== undefined) {
+      turnCount = m.turns;
+      turnsFromEvent = true;
+    } else if (m.type === "turn.completed" && !turnsFromEvent) {
+      turnCount += 1;
+    }
+    return m;
+  }
+
+  function processLine(raw) {
+    const line = String(raw || "").trim();
+    if (!line) return null;
+    try {
+      return applyEvent(JSON.parse(line));
+    } catch {
+      return null;
+    }
+  }
+
+  function compute() {
+    const elapsedSec = Math.max(0.001, (nowFn() - startMs) / 1000);
+    const inputTokens = currentInput();
+    const outputTokens = currentOutput();
+    let tokensPerSec = 0;
+    let speedLabel = "";
+    if (outputTokens > 0) {
+      tokensPerSec = Number((outputTokens / elapsedSec).toFixed(1));
+      speedLabel = `${tokensPerSec.toFixed(1)} tok/s`;
+    } else {
+      const estChars = deltaChars || messageChars;
+      if (estChars > 0) {
+        tokensPerSec = Number((estChars / charsPerToken / elapsedSec).toFixed(1));
+        speedLabel = `~${tokensPerSec.toFixed(1)} tok/s`;
+      } else {
+        speedLabel = `${Math.max(0, Math.round(bytes / elapsedSec))} B/s`;
+      }
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      turns: turnCount,
+      tokensPerSec,
+      speedLabel,
+      bytes,
+      durationSec: elapsedSec,
+    };
+  }
+
+  function progressText() {
+    const s = compute();
+    const tag = label ? `${label} | ` : "";
+    return `[Dispatch Progress] ${tag}OutTokens=${s.outputTokens} | Speed=${s.speedLabel} | Elapsed=${s.durationSec.toFixed(1)}s`;
+  }
+
+  function tick(force = false) {
+    if (noProgress || finished) return;
+    const now = nowFn();
+    const interval = isTTY ? 1000 : 10000;
+    if (!force && lastProgressAt !== -Infinity && now - lastProgressAt < interval) return;
+    lastProgressAt = now;
+    if (isTTY) {
+      writeOut(`\r${progressText()}`);
+      ttyLineOpen = true;
+    } else {
+      writeOut(`${progressText()}\n`);
+    }
+  }
+
+  function closeProgressLine() {
+    if (ttyLineOpen) {
+      writeOut("\n");
+      ttyLineOpen = false;
+    }
+  }
+
+  const api = {
+    push(chunk) {
+      if (chunk === null || chunk === undefined || finished) return compute();
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      bytes += buf.length;
+      lineBuf = lineBuf.length > 0 ? Buffer.concat([lineBuf, buf]) : buf;
+      let nl;
+      while ((nl = lineBuf.indexOf(10)) !== -1) {
+        const lineText = lineBuf.subarray(0, nl).toString("utf8").replace(/\r$/, "");
+        lineBuf = lineBuf.subarray(nl + 1);
+        processLine(lineText);
+      }
+      tick(false);
+      return compute();
+    },
+    pushLine(line) {
+      const raw = String(line || "");
+      bytes += Buffer.byteLength(raw, "utf8") + 1;
+      processLine(raw);
+      return compute();
+    },
+    tick,
+    start() {
+      if (timer || noProgress || finished) return;
+      timer = setInterval(() => tick(false), isTTY ? 1000 : 2000);
+      if (timer && typeof timer.unref === "function") timer.unref();
+    },
+    stop() {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      closeProgressLine();
+    },
+    finish() {
+      if (finished) return compute();
+      if (lineBuf.length > 0) processLine(lineBuf.toString("utf8"));
+      lineBuf = Buffer.alloc(0);
+      finished = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      closeProgressLine();
+      return compute();
+    },
+    getSummary: compute,
+    snapshot: compute,
+    summary: compute,
+  };
+  api.feed = api.push;
+  api.write = api.push;
+  api.update = api.push;
+  api.end = api.finish;
+  api.getMetrics = compute;
+  api.processLine = (line) => {
+    const raw = String(line || "");
+    bytes += Buffer.byteLength(raw, "utf8");
+    const m = processLine(raw);
+    return m || compute();
+  };
+  Object.defineProperties(api, {
+    inputTokens: { get: currentInput },
+    outputTokens: { get: currentOutput },
+    tokensPerSec: { get: () => compute().tokensPerSec },
+    speedLabel: { get: () => compute().speedLabel },
+  });
+  return api;
+}
+
+function killChildProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        shell: false,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+    } catch {}
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+}
+
+function runAdapterAsync(spawnSpec, execOpts) {
+  const spec = spawnSpec || {};
+  const opts = execOpts || {};
+  const maxBuffer = Number.isFinite(opts.maxBuffer) && opts.maxBuffer > 0
+    ? opts.maxBuffer
+    : DEFAULT_MAX_BUFFER;
+  const cmd = spec.cmd || spec.command;
+  const args = Array.isArray(spec.args) ? spec.args : [];
+  const shell = spec.shell !== undefined ? Boolean(spec.shell) : Boolean(opts.shell);
+  const timeoutMs = Number(opts.timeoutMs);
+
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    let child;
+    try {
+      child = spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: opts.env || process.env,
+        shell,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+    } catch (err) {
+      resolve({
+        status: null,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        error: err,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let spawnError = null;
+    let timeoutError = null;
+    let bufferError = null;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const finish = (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const error = timeoutError || bufferError || spawnError || undefined;
+      const status =
+        timeoutError || bufferError ? null : typeof code === "number" ? code : null;
+      resolve({
+        status,
+        signal: signal || null,
+        stdout,
+        stderr,
+        ...(error ? { error } : {}),
+        durationMs: Date.now() - startedAt,
+      });
+    };
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timeoutError = new Error(`Process timed out after ${timeoutMs}ms`);
+        timeoutError.code = "ETIMEDOUT";
+        killChildProcessTree(child);
+        try { child.kill("SIGKILL"); } catch {}
+      }, timeoutMs);
+    }
+
+    child.stdout.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      outBytes += chunk.length;
+      if (outBytes + errBytes <= maxBuffer) stdout += text;
+      else if (!bufferError) {
+        bufferError = new Error(`maxBuffer exceeded (${maxBuffer} bytes)`);
+        bufferError.code = "ENOBUFS";
+        killChildProcessTree(child);
+      }
+      if (typeof opts.onStdout === "function") {
+        try { opts.onStdout(text, chunk); } catch {}
+      }
+    });
+
+    child.stderr.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      errBytes += chunk.length;
+      if (outBytes + errBytes <= maxBuffer) stderr += text;
+      else if (!bufferError) {
+        bufferError = new Error(`maxBuffer exceeded (${maxBuffer} bytes)`);
+        bufferError.code = "ENOBUFS";
+        killChildProcessTree(child);
+      }
+      if (typeof opts.onStderr === "function") {
+        try { opts.onStderr(text, chunk); } catch {}
+      }
+    });
+
+    child.on("error", (err) => {
+      spawnError = spawnError || err;
+      finish(null, null);
+    });
+    child.on("close", (code, signal) => {
+      finish(code, signal);
+    });
+  });
 }
 
 function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
@@ -1009,6 +1592,11 @@ function printLanes(cfg, loadedFrom) {
     }
     console.log("");
   }
+  const offloadPolicy = resolveOffloadPolicy(cfg);
+  console.log(
+    `Offload Policy: code >= ${offloadPolicy.lineThreshold} lines (min ${MIN_OFFLOAD_LINE_THRESHOLD}) | scout read >= ${offloadPolicy.scoutReadLinesThreshold} lines or >= ${offloadPolicy.scoutReadFilesThreshold} files`
+  );
+  console.log("");
   const hasGlobalPriority =
     Array.isArray(cfg.cliPriority) && cfg.cliPriority.length > 0;
   if (hasGlobalPriority) {
@@ -1111,12 +1699,14 @@ function printHelp(lanes = {}) {
     "multi-cli-agent-router (dispatch.js)",
     "",
     "用法:",
-    "  node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [选项]",
+    "  node scripts/dispatch.js --lane <泳道> (--spec <SPEC路径> | --prompt <text>) [选项]",
     "  node scripts/dispatch.js --batch <manifest.json> [--dry-run] [--allow-dirty-base]",
     "",
     "核心派单选项:",
     "  --lane <name>            目标泳道（必填，见 --list-lanes）",
-    "  --spec <path>            任务书路径（必填，建议 40–80 行 / ≤ 4 KB）",
+    "  --spec <path>            任务书路径（与 --prompt 二选一，建议 40–80 行 / ≤ 4 KB）",
+    "  --prompt <text>          直接传入任务文本（与 --spec 二选一；scout 等只读泳道自动生成只读侦察指令）",
+    "  --no-progress            关闭运行中 stderr 实时速度进度输出（同时保留基础 json 输出格式）",
     "  --dir <path>             执行目录（默认当前目录，并发请用 git worktree）",
     "  --profile <name>         配额池策略（如 quality / budget / drain-*）",
     "  --preset <path>          导入模型定位包（可重复叠加）",
@@ -1167,13 +1757,13 @@ function printHelp(lanes = {}) {
   console.log(lines.join("\n"));
 }
 
-function main() {
+async function main() {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch (err) {
     console.error(`参数错误: ${err.message}`);
-    process.exit(1);
+    return 1;
   }
   const workDir = path.resolve(opts.dir || process.cwd());
   if (opts.help) {
@@ -1185,7 +1775,7 @@ function main() {
       lanes = (loaded.cfg && loaded.cfg.lanes) || {};
     } catch {}
     printHelp(lanes);
-    process.exit(0);
+    return 0;
   }
   const { cfg, loadedFrom } = loadMergedConfig(workDir, opts.configPath, {
     presetPath: opts.presets,
@@ -1200,57 +1790,54 @@ function main() {
   ) {
     const orchestrate = require("./orchestrate.js");
     const ctx = { cfg, loadedFrom, workDir };
-    let invocation;
     try {
-      if (opts.batch) invocation = () => orchestrate.runBatch(opts, ctx);
-      else if (opts.batchResume) invocation = () => orchestrate.resumeBatch(opts.batchResume, opts, ctx);
-      else if (opts.batchStatus) invocation = () => orchestrate.showBatchStatus(opts.batchStatus, opts, ctx);
+      let code;
+      if (opts.batch) code = await orchestrate.runBatch(opts, ctx);
+      else if (opts.batchResume) code = await orchestrate.resumeBatch(opts.batchResume, opts, ctx);
+      else if (opts.batchStatus) code = await orchestrate.showBatchStatus(opts.batchStatus, opts, ctx);
       else if (opts.batchCheckConflicts)
-        invocation = () => orchestrate.checkBatchConflicts(opts.batchCheckConflicts, opts, ctx);
-      else invocation = () => orchestrate.cleanupBatch(opts.batchCleanup, opts, ctx);
+        code = await orchestrate.checkBatchConflicts(opts.batchCheckConflicts, opts, ctx);
+      else code = await orchestrate.cleanupBatch(opts.batchCleanup, opts, ctx);
+      return typeof code === "number" ? code : 0;
     } catch (err) {
-      console.error(`批处理参数错误: ${err && err.message ? err.message : String(err)}`);
-      process.exit(1);
+      console.error((err && err.stack) || String(err));
+      return 1;
     }
-    Promise.resolve()
-      .then(() => invocation())
-      .then((code) => process.exit(typeof code === "number" ? code : 0))
-      .catch((err) => {
-        console.error((err && err.stack) || String(err));
-        process.exit(1);
-      });
-    return;
   }
 
   if (opts.doctor) {
     runDoctor(cfg, loadedFrom);
-    process.exit(0);
+    return 0;
   }
   if (opts.listLanes) {
     printLanes(cfg, loadedFrom);
-    process.exit(0);
+    return 0;
   }
   if (opts.trust) {
-    process.exit(runTrustCommand(cfg, workDir, opts));
+    return runTrustCommand(cfg, workDir, opts);
   }
 
   const lanes = cfg.lanes || {};
-  if (!opts.lane || !lanes[opts.lane] || !opts.spec) {
+  if (!opts.lane || !lanes[opts.lane] || (!opts.spec && !opts.prompt)) {
     console.error(
-      "用法: node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--writable-paths <globs>] [--ignore-paths <globs>] [--post-verify <cmd>] [--preset <定位包路径>] [--trust] [--no-auto-trust] [--dry-run] [--list-lanes] [--doctor]\n" +
+      "用法: node scripts/dispatch.js --lane <泳道> (--spec <SPEC路径> | --prompt <任务文本>) [--dir <目录>] [--profile <策略>] [--cli-priority <a,b,c>] [--effort low|medium|high|xhigh] [--context 200k|400k|1m] [--cli <适配器>] [--exclude-cli <a,b>] [--exclude-model <m1,m2>] [--attach <文件>] [--writable-paths <globs>] [--ignore-paths <globs>] [--post-verify <cmd>] [--preset <定位包路径>] [--no-progress] [--trust] [--no-auto-trust] [--dry-run] [--list-lanes] [--doctor]\n" +
         "        批处理: [--batch <manifest>] [--batch-resume <runId>] [--batch-status <runId>] [--batch-check-conflicts <runId>] [--batch-cleanup <runId>] [--allow-dirty-base] [--force]\n" +
         `可用泳道: ${Object.keys(lanes).join(", ")}`
     );
-    process.exit(1);
+    return 1;
   }
 
-  const specPath = path.resolve(opts.spec);
-  if (!fs.existsSync(specPath)) {
+  const specPath = opts.spec ? path.resolve(opts.spec) : null;
+  if (specPath && !fs.existsSync(specPath)) {
     console.error(`错误: 找不到 SPEC 文件 -> ${specPath}`);
-    process.exit(1);
+    return 1;
   }
 
   const laneCfg = lanes[opts.lane];
+  const promptBuildOpts = {
+    readOnly: Boolean(laneCfg.readOnly),
+    promptText: opts.prompt,
+  };
   const maxTurns = opts.turnsOverride || laneCfg.maxTurns || 25;
   const cooldownMs = (cfg.cooldownMinutes || 15) * 60 * 1000;
   const cooldownFile = path.join(os.tmpdir(), "multi-cli-agent-router-cooldown.json");
@@ -1260,7 +1847,7 @@ function main() {
   const { queue, profileName, profile } = selectCandidates(laneCfg, cfg, opts, cooldowns);
   if (queue.length === 0) {
     console.error("错误: 当前筛选条件下无可用候选模型（检查 disabledClis 或 --attach 支持情况）。");
-    process.exit(1);
+    return 1;
   }
 
   console.error(`[Dispatch] Profile=${profileName} | Lane=${opts.lane} | Layers=${loadedFrom.length}`);
@@ -1269,7 +1856,7 @@ function main() {
     console.log(`[Dry-Run] 泳道=${opts.lane} | 策略=${profileName} | 回退链 (${queue.length} 级):`);
     queue.forEach((c, idx) => {
       const adapter = cfg.adapters[c.cli];
-      const prompt = buildPrompt(specPath, maxTurns, c);
+      const prompt = buildPrompt(specPath || "<prompt>", maxTurns, c, promptBuildOpts);
       const { cmd, args, effort, context } = buildAdapterCommand(
         c,
         adapter,
@@ -1286,12 +1873,12 @@ function main() {
         `  #${idx + 1} [${modelTag} | tier=${c.tier || "mid"} | effort=${effort} | ctx=${context}${ctxNote}]: ${cmd} ${args.map((a) => JSON.stringify(a)).join(" ")}`
       );
     });
-    process.exit(0);
+    return 0;
   }
 
   if (!opts.skipHooks && cfg.hooks && cfg.hooks.preDispatch) {
     if (!runHooks(cfg.hooks.preDispatch, workDir, "preDispatch")) {
-      process.exit(23);
+      return 23;
     }
   }
 
@@ -1305,14 +1892,16 @@ function main() {
     const adapter = cfg.adapters[candidate.cli];
     const key = `${candidate.cli}:${candidate.model}`;
     const logicalModel = candidate.logicalModel || candidate.model;
-    const prompt = buildPrompt(specPath, maxTurns, candidate);
-    const { cmd, args, effort, context } = buildAdapterCommand(
+    const prompt = buildPrompt(specPath || "<prompt>", maxTurns, candidate, promptBuildOpts);
+    const builtCmd = buildAdapterCommand(
       candidate,
       adapter,
       { prompt, workDir, maxTurns },
       opts,
       profile
     );
+    const { cmd, effort, context } = builtCmd;
+    const runtimeArgs = resolveRuntimeStreamArgs(builtCmd.args, adapter, opts);
     const startMs = Date.now();
 
     console.error(
@@ -1342,16 +1931,32 @@ function main() {
     const beforeDirty = getGitDirtySnapshot(workDir, ignorePaths);
     const beforeStates =
       writablePaths.length > 0 ? snapshotChangedFileStates(workDir, ignorePaths) : null;
-    const spawnSpec = resolveSpawnSpec(cmd, args);
+    const spawnSpec = resolveSpawnSpec(cmd, runtimeArgs);
     const timeoutMs = (laneCfg.timeoutMinutes || cfg.timeoutMinutes || 30) * 60 * 1000;
-    const res = spawnSync(spawnSpec.cmd, spawnSpec.args, {
-      cwd: workDir,
-      encoding: "utf8",
-      shell: spawnSpec.shell,
-      maxBuffer: 50 * 1024 * 1024,
-      timeout: timeoutMs,
-      stdio: ["ignore", "pipe", "pipe"],
+    const tracker = createSpeedTracker({
+      label: key,
+      isTTY: Boolean(process.stderr.isTTY),
+      noProgress: opts.noProgress,
+      stderr: process.stderr,
     });
+    tracker.start();
+    const res = await runAdapterAsync(spawnSpec, {
+      cwd: workDir,
+      timeoutMs,
+      maxBuffer: DEFAULT_MAX_BUFFER,
+      onStdout: (text) => tracker.push(text),
+    });
+    const speedStats = tracker.finish();
+    const speedSuffix =
+      (speedStats.outputTokens > 0 ? ` | OutTokens=${speedStats.outputTokens}` : "") +
+      ` | Speed=${speedStats.speedLabel}`;
+    const metricSpeedFields = {
+      inputTokens: speedStats.inputTokens,
+      outputTokens: speedStats.outputTokens,
+      turns: speedStats.turns,
+      tokensPerSec: speedStats.tokensPerSec,
+      speedLabel: speedStats.speedLabel,
+    };
     const durationSec = Math.round((Date.now() - startMs) / 1000);
 
     if (res.stdout) process.stdout.write(res.stdout);
@@ -1416,12 +2021,13 @@ function main() {
               status: 26,
               scopeViolation: true,
               violations: scopeRes.violations,
+              ...metricSpeedFields,
               attempts,
             });
             console.error(
-              `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}`
+              `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}${speedSuffix}`
             );
-            process.exit(26);
+            return 26;
           }
         }
       }
@@ -1460,18 +2066,19 @@ function main() {
         status: verifyOk ? 0 : 24,
         verifyFailed: !verifyOk,
         ...(scopeWarnings.length > 0 ? { scopeWarnings } : {}),
+        ...metricSpeedFields,
         attempts,
       });
       if (!verifyOk) {
-        console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}`);
-        process.exit(24);
+        console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}${speedSuffix}`);
+        return 24;
       }
       const warnSuffix =
         scopeWarnings.length > 0 ? ` | ScopeWarn=${scopeWarnings.join(",")}` : "";
       console.error(
-        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s${warnSuffix}`
+        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s${warnSuffix}${speedSuffix}`
       );
-      process.exit(0);
+      return 0;
     }
 
     if (pseudoSuccess) {
@@ -1535,16 +2142,26 @@ function main() {
       durationSec,
       status: finalStatus,
       dirtyChanged: !noFilesModified,
+      ...metricSpeedFields,
       attempts,
     });
     console.error(
-      `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}`
+      `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}${speedSuffix}`
     );
-    process.exit(finalStatus);
+    return finalStatus;
   }
+  return 1;
 }
 
 module.exports = {
+  MIN_OFFLOAD_LINE_THRESHOLD,
+  DEFAULT_OFFLOAD_LINE_THRESHOLD,
+  resolveOffloadPolicy,
+  resolveRuntimeStreamArgs,
+  createSpeedTracker,
+  extractStreamMetrics,
+  runAdapterAsync,
+  main,
   deepMerge,
   resolveExtendsPath,
   loadConfigFileWithExtends,
@@ -1584,5 +2201,12 @@ module.exports = {
 };
 
 if (require.main === module) {
-  main();
+  main()
+    .then((code) => {
+      if (typeof code === "number") process.exitCode = code;
+    })
+    .catch((err) => {
+      console.error((err && err.stack) || String(err));
+      process.exitCode = 1;
+    });
 }

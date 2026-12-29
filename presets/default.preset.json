@@ -242,6 +242,7 @@
       "contextFlag": "--context-window",
       "attachFlag": "",
       "positionalPrompt": false,
+      "streamOutputFormat": "stream-json",
       "quotaErrorRegex": "",
       "models": {
         "hy4.1-flash-free": "hy4.1-flash",
@@ -358,6 +359,7 @@
       "contextFlag": "",
       "attachFlag": "",
       "positionalPrompt": false,
+      "streamOutputFormat": "stream-json",
       "quotaErrorRegex": "(auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|\"is_error\":true|\"subtype\":\"error_during_execution\")",
       "sampleModel": "person-deepseek-v4-1-flash-261017",
       "models": {
@@ -430,6 +432,7 @@
   "lanes": {
     "scout": {
       "description": "零成本/低分侦察兵（Hy4.1 Flash 换代）：全库只读扫描、提取精确行号坐标、压缩万行编译日志、补注释/Lint/Mock（严禁承接复杂业务逻辑）",
+      "readOnly": true,
       "maxTurns": 15,
       "cliPriority": [
         "codebuddy",
