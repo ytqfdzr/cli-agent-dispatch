@@ -1,20 +1,22 @@
 # 各 CLI 适配器无头调用与避坑手册
 
-本文面向人类用户，记录 `multi-cli-agent-router` 内置 CLI（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI）与 TUI 一键预设 CLI（Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI）的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
+本文面向人类用户，记录 `multi-cli-agent-router` 内置 CLI（CodeBuddy / Qoder（国际版）/ Qoder CN（国内版）/ Huawei CodeArts / Doubao CLI / Codex CLI）与 TUI 一键预设 CLI（Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI）的无头调用方式、参数差异和实测避坑要点。所有配置均可在 `npm run tui` 配置台中修改，或通过 `~/.agent-router.json` 与 `.specs/router.config.json` 三层合并覆盖。
 
 ## 1. 核心内置 CLI 能力与无头参数对比
 
-| 能力项 | CodeBuddy | Qoder | Huawei CodeArts | Doubao CLI |
-| :--- | :--- | :--- | :--- | :--- |
-| 无头入口 | `codebuddy -p "<prompt>"` | `qoder -p "<prompt>"` | `codearts run ... "<prompt>"`（位置参数） | `doubao -C <workDir> -p "<prompt>"` |
-| 审批/自动执行参数 | `-y` | `--yolo` | `--auto`（沙箱自动审批）或 `--full-access`（完全访问） | `--permission-mode always_allow` |
-| 模型参数 | `--model <model>` | `-m <model>` | `--model <provider/model>` | `--model <id>` |
-| 思考深度参数 | `--effort <effort>` | `--reasoning-effort <effort>` | `--variant <effort>` | `--effort <effort>` |
-| 附件参数 | 无 | `--attachment <file>` | `-f <file>` | 无 |
-| 输出格式 | `--output-format json` | `-o json` | `--format json` | `--output-format json` |
-| 原生 `--max-turns` | 支持 | 支持 | 不支持（需 Prompt 铁律兜底） | 不支持（需 Prompt 铁律兜底） |
-| 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 支持 `--disallowed-tools` | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） |
-| 工作目录参数 | 由进程 `cwd` 决定 | `-w <workDir>` | 由进程 `cwd` 决定 | `-C <workDir>` |
+| 能力项 | CodeBuddy | Qoder（国际版） | Qoder CN（国内版） | Huawei CodeArts | Doubao CLI |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 无头入口 | `codebuddy -p "<prompt>"` | `qoder -p "<prompt>"` | `qodercn -p "<prompt>"`（Windows 别名 `qoder-cn.cmd`） | `codearts run ... "<prompt>"`（位置参数） | `doubao -C <workDir> -p "<prompt>"` |
+| 审批/自动执行参数 | `-y` | `--yolo` | `--yolo` | `--auto`（沙箱自动审批）或 `--full-access`（完全访问） | `--permission-mode always_allow` |
+| 模型参数 | `--model <model>` | `-m <model>` | `-m <model>` | `--model <provider/model>` | `--model <id>` |
+| 思考深度参数 | `--effort <effort>` | `--reasoning-effort <effort>` | `--reasoning-effort <effort>` | `--variant <effort>` | `--effort <effort>` |
+| 上下文窗口参数 | `--context-window` | 禁用（`contextFlag: ""`） | 禁用（`contextFlag: ""`） | 无 | 无 |
+| 附件参数 | 无 | `--attachment <file>` | `--attachment <file>` | `-f <file>` | 无 |
+| 输出格式 | `--output-format json` | `-o json` | `-o json` | `--format json` | `--output-format json` |
+| 原生 `--max-turns` | 支持 | 支持 | 支持 | 不支持（需 Prompt 铁律兜底） | 不支持（需 Prompt 铁律兜底） |
+| 原生 `--disallowed-tools` | 支持 `--disallowedTools` | 支持 `--disallowed-tools` | 支持 `--disallowed-tools` | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） | 不支持（需 Prompt 铁律 + `hooks.postVerify` 兜底） |
+| 工作目录参数 | 由进程 `cwd` 决定 | `-w <workDir>` | `-w <workDir>` | 由进程 `cwd` 决定 | `-C <workDir>` |
+| 配置与目录信任文件 | `~/.codebuddy/settings.json` | `~/.qoder/settings.json` | `~/.qoder-cn/settings.json` | `~/.codeartsdoer/cli-data/settings.json` | 无需目录信任 |
 
 ### 1.1 CommandCode CLI 总览对比
 
@@ -31,15 +33,35 @@
 - **`hy4flash-free` 免费池与付费 429 区分**：`hy4flash-free` 属于免费池，遇到 429/额度拦截通常是该免费池限流，应冷却后切换其他候选；付费模型出现 429 则需检查账号额度与积分余额，必要时在配置中断开该模型或切换 `--profile`。
 - **`/login` 重登录**：若探活或派单提示未登录/鉴权失败，先在交互终端执行 `/login` 重新登录 CodeBuddy 账号，再运行 `npm run tui` 探活确认。
 
-## 3. Qoder 接入与排错
+## 3. Qoder（国际版）与 Qoder CN（国内版）接入与排错
 
-- **无头调用**：`qoder -p "<prompt>" -m <model> -w <workDir> --yolo --max-turns <n> --disallowed-tools "Bash(git commit:*),Bash(git push:*)" -o json`。
+> **两个完全独立的 CLI 与配额池**：国际版 `qoder`（实测 `qoder 1.1.107`，`bin: "qoder"`，配置/信任文件 `~/.qoder/settings.json`，Windows 入口 `~\.qoder\entry\qoder.cmd`）与国内版 `qodercn`（实测 `qodercn 1.2.2`，`bin: "qodercn"`，Windows 入口 `~\.qoder-cn\entry\qodercn.cmd`，别名 `qoder-cn.cmd`，配置/信任文件 `~/.qoder-cn/settings.json`）在定位包中分别声明为 `adapters.qoder` 与 `adapters.qodercn`，并对应独立策略 `drain-qoder` 与 `drain-qodercn`。
+
+### 3.1 共用无头参数
+
+- **无头调用**：`qoder` / `qodercn` 均为 `-p "<prompt>" -m <model> -w <workDir> --yolo --max-turns <n> --disallowed-tools "Bash(git commit:*),Bash(git push:*)" -o json`。
 - **`--yolo`**：自动批准执行，替代交互确认。
 - **`-m`**：指定模型，注意模型名大小写与连字符格式（如 `Qwen3.8-Flash`、`DeepSeek-Flash`、`MiniMax-M4`）。
 - **`-w`**：显式指定工作目录，配合 `git worktree` 隔离并发任务时尤为重要。
 - **`--attachment`**：多模态附件参数，可重复传入多个文件；不支持的候选会被路由器在带附件派单时自动过滤。
-- **`/login` 登录**：提示未登录或鉴权失败时，先在交互终端执行 `/login` 重新完成登录，再用探活验证。
-- **模型名格式**：逻辑模型名与平台模型名可能不同，统一通过 `adapters.qoder.models` 映射，探活时校验实际传入的解析后模型 ID。
+- **`--reasoning-effort`**：思考深度档位；`positionalPrompt: false`，Prompt 通过 `-p` 传入。
+- **模型名格式**：逻辑模型名与平台模型名可能不同，统一通过 `adapters.qoder.models` / `adapters.qodercn.models` 映射，探活时校验实际传入的解析后模型 ID。
+
+### 3.2 致命坑点：`--context-window` 仅接受纯整数
+
+- `qoder` / `qodercn` 的 `--context-window` **仅接受纯整数**，传入档位写法 `"200k"` 会直接崩溃退出：`Invalid context window: 200k. Must be a positive integer.`。
+- 因此定位包中 `adapters.qoder.contextFlag` 与 `adapters.qodercn.contextFlag` 均为 `""`，TUI 一键预设 `ADAPTER_PRESETS.qoder` / `ADAPTER_PRESETS.qodercn` 的 `contextFlag` 同样均为 `""`（`buildAdapterCommand` 不会输出 `--context-window`）。
+
+### 3.3 错误特征与登录/额度排错
+
+- **国际版未登录**：报错 `Not logged in. Run \`qodercli login\` to authenticate.`，需先在交互终端执行 `qodercli login`。
+- **国内版无额度/未订阅**：返回 `exit=1` + 单行 JSON，包含 `"subtype":"error_during_execution"`、`"is_error":true`、`"error_code":"112"` 与 `"pricingUrl":"https://qoder.com.cn/pricing?client=qoder"`（上游 `inference.remoteChat.stream failed (403)`）。
+- 上述 `qodercli login`、`pricingUrl`、`"error_code":"112"`、`"is_error":true`、`"subtype":"error_during_execution"` 等特征已纳入 `quality` 定位包 `adapters.qoder` / `adapters.qodercn` 的 `quotaErrorRegex`、TUI 探活预设以及 `dispatch.js` / `cli-probe.js` 的额度、冷却与伪成功拦截正则。
+
+### 3.4 独立目录信任映射
+
+- `resolveTrustIdsForCli("qoder", ...)` 维护国际版 `qoder` 的既有行为（`~/.qoder/settings.json`，检测到 `.qoder-cn` 或 `qoder-cn` 可执行名时兼容映射到 `qoder-cn`）。
+- `resolveTrustIdsForCli("qodercn", ...)` 与 `resolveTrustIdsForCli("qoder-cn", ...)` 精确映射到内置驱动 `["qoder-cn"]`，`ensureAutoTrustForCli("qodercn", ...)` 只写入 `~/.qoder-cn/settings.json`，绝不触碰 `~/.qoder/settings.json`。
 
 ## 4. 华为云码道（CodeArts CLI）特殊调用与避坑清单
 

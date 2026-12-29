@@ -36,6 +36,9 @@ const {
   matchesPathPattern,
   matchesAnyPattern,
   DEFAULT_IGNORED_BUILD_PATHS,
+  DEFAULT_IGNORED_CLI_META_PATHS,
+  DEFAULT_IGNORED_PATHS,
+  resolveEffectiveIgnorePaths,
   collectGitChangedFiles,
   snapshotChangedFileStates,
   auditWritableScope,
@@ -83,7 +86,7 @@ test("framework config default is a clean pure-framework skeleton", () => {
   assert.equal(frameworkCfg.meta, undefined);
 });
 
-test("default config defines the 8 core lanes, 5 adapters, and 7 profiles", () => {
+test("default config defines the 8 core lanes, 6 adapters, and 8 profiles", () => {
   assert.deepEqual(Object.keys(defaultCfg.lanes), [
     "scout",
     "main",
@@ -97,6 +100,7 @@ test("default config defines the 8 core lanes, 5 adapters, and 7 profiles", () =
   assert.deepEqual(Object.keys(defaultCfg.adapters), [
     "codebuddy",
     "qoder",
+    "qodercn",
     "codearts",
     "doubao",
     "codex",
@@ -106,6 +110,7 @@ test("default config defines the 8 core lanes, 5 adapters, and 7 profiles", () =
     "budget",
     "drain-codebuddy",
     "drain-qoder",
+    "drain-qodercn",
     "drain-codearts",
     "drain-doubao",
     "drain-codex",
@@ -113,12 +118,13 @@ test("default config defines the 8 core lanes, 5 adapters, and 7 profiles", () =
   assert.deepEqual(defaultCfg.defaultCliPriority, [
     "codebuddy",
     "qoder",
+    "qodercn",
     "codearts",
     "doubao",
     "codex",
   ]);
   assert.equal(defaultCfg.timeoutMinutes, 30);
-  assert.equal(Object.keys(defaultCfg.models).length, 15);
+  assert.equal(Object.keys(defaultCfg.models).length, 16);
   for (const [name, model] of Object.entries(defaultCfg.models)) {
     assert.ok(model.description, `model ${name} has description`);
     assert.ok(["free", "low", "mid", "high"].includes(model.tier), `model ${name} has valid tier`);
@@ -158,6 +164,21 @@ test("drain-qoder profile prioritizes qoder candidates", () => {
   assert.equal(queue[0].model, "DeepSeek-Flash");
 });
 
+test("drain-qodercn profile prioritizes qodercn candidates", () => {
+  assert.ok(defaultCfg.profiles["drain-qodercn"], "drain-qodercn profile exists");
+  assert.equal(defaultCfg.profiles["drain-qodercn"].description, "优先消耗 Qoder CN（国内版）积分池");
+  const { queue, profile } = selectCandidates(
+    defaultCfg.lanes.main,
+    defaultCfg,
+    { profile: "drain-qodercn", attachments: [] },
+    {}
+  );
+  assert.equal(queue[0].cli, "qodercn");
+  assert.equal(queue[0].model, "DeepSeek-Flash");
+  assert.equal(profile.poolPriority[0], "qodercn");
+  assert.equal(profile.poolPriority[1], "qoder");
+});
+
 test("budget profile filters to free/low tiers and downgrades paid effort", () => {
   const { queue, profile } = selectCandidates(
     defaultCfg.lanes.main,
@@ -191,7 +212,7 @@ test("attachments filter keeps only adapters with attachFlag", () => {
     { profile: "quality", attachments: ["./demo.mp4"] },
     {}
   );
-  assert.deepEqual(queue.map((candidate) => candidate.cli), ["codearts", "qoder"]);
+  assert.deepEqual(queue.map((candidate) => candidate.cli), ["codearts", "qoder", "qodercn"]);
   assert.ok(queue.every((candidate) => defaultCfg.adapters[candidate.cli].attachFlag));
 });
 
@@ -282,6 +303,94 @@ test("buildAdapterCommand interpolates baseArgs and attachments for qoder", () =
   assert.ok(res.args.includes("/repo"));
   assert.ok(res.args.includes("--attachment"));
   assert.ok(res.args.includes(path.resolve("./clip.mp4")));
+  assert.equal(res.args.includes("--context-window"), false);
+});
+
+test("buildAdapterCommand renders qodercn without --context-window", () => {
+  assert.equal(defaultCfg.adapters.qodercn.bin, "qodercn");
+  assert.equal(defaultCfg.adapters.qodercn.contextFlag, "");
+  const candidate = {
+    cli: "qodercn",
+    model: "DeepSeek-Flash",
+    tier: "low",
+    reasoningEffort: "medium",
+  };
+  const res = buildAdapterCommand(
+    candidate,
+    defaultCfg.adapters.qodercn,
+    { prompt: "RUN_QODERCN", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: [] },
+    defaultCfg.profiles.quality
+  );
+  assert.equal(res.cmd, "qodercn");
+  assert.deepEqual(res.args, [
+    "-p",
+    "RUN_QODERCN",
+    "-m",
+    "DeepSeek-Flash",
+    "-w",
+    "/repo/wt",
+    "--yolo",
+    "--max-turns",
+    "25",
+    "--disallowed-tools",
+    "Bash(git commit:*),Bash(git push:*)",
+    "-o",
+    "json",
+    "--reasoning-effort",
+    "medium",
+  ]);
+  assert.equal(res.args.includes("--context-window"), false);
+  assert.equal(res.args.includes("200k"), false);
+
+  const withCap = buildAdapterCommand(
+    { ...candidate, contextWindow: "200k" },
+    defaultCfg.adapters.qodercn,
+    { prompt: "RUN_QODERCN", workDir: "/repo/wt", maxTurns: 25 },
+    { attachments: [] },
+    defaultCfg.profiles.budget
+  );
+  assert.equal(withCap.context, "200k");
+  assert.equal(withCap.args.includes("--context-window"), false);
+});
+
+test("isPseudoSuccessError catches Qoder CN pricingUrl / error_code 112 / qodercli login", () => {
+  const qoderCn403 =
+    '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["inference.remoteChat.stream failed (403): {\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"],"error_code":"112","error_message":"{\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"}';
+  for (const adapter of [presetCfg.adapters.qodercn, presetCfg.adapters.qoder]) {
+    assert.equal(
+      isPseudoSuccessError({ status: 0, stdout: qoderCn403, stderr: "" }, adapter, true),
+      true
+    );
+    assert.equal(
+      isPseudoSuccessError(
+        { status: 0, stdout: "Not logged in. Run `qodercli login` to authenticate.", stderr: "" },
+        adapter,
+        true
+      ),
+      true
+    );
+    assert.equal(
+      isPseudoSuccessError(
+        { status: 0, stdout: '{"error_code":"112","pricingUrl":"https://qoder.com.cn/pricing"}', stderr: "" },
+        adapter,
+        true
+      ),
+      true
+    );
+    assert.equal(
+      isPseudoSuccessError(
+        {
+          status: 0,
+          stdout: '{"type":"result","subtype":"success","is_error":false,"result":"OK"}',
+          stderr: "",
+        },
+        adapter,
+        true
+      ),
+      false
+    );
+  }
 });
 
 test("runHooks returns true on passing commands and false on failing commands", () => {
@@ -310,6 +419,29 @@ test("buildPrompt returns a single line without CR/LF", () => {
   assert.ok(!prompt.includes("\n"));
   assert.ok(!prompt.includes("\r"));
   assert.equal(prompt.split("\n").length, 1);
+});
+
+test("buildPrompt injects lean-SPEC runtime guardrails and spec.template.md stays concise", () => {
+  const prompt = buildPrompt("/repo/.specs/T1-demo.md", 25, {
+    cli: "codebuddy",
+    model: "deepseek-v4.1-flash",
+  });
+  assert.ok(prompt.includes("自行并发读取目标与只读参考源码"));
+  assert.ok(prompt.includes("只读契约缺失或类型冲突立即停手"));
+  assert.ok(prompt.includes("严禁篡改或删除测试断言"));
+
+  const tplPath = path.join(
+    __dirname,
+    "..",
+    "skills",
+    "multi-cli-agent-router",
+    "assets",
+    "spec.template.md"
+  );
+  const tpl = fs.readFileSync(tplPath, "utf8");
+  assert.ok(tpl.split(/\r?\n/).length <= 35, "spec.template.md should stay compact");
+  assert.ok(tpl.includes("40–80 行"), "spec.template.md should declare lean length budget");
+  assert.ok(!/Step-5|MiniMax-M4|1214/.test(tpl), "spec.template.md should stay model-neutral");
 });
 
 test("escapeCmdArg normalizes newlines and quotes/escapes unsafe characters", () => {
@@ -907,7 +1039,19 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
   );
   assert.deepEqual(
     queue.map((c) => c.cli),
-    ["qoder", "qoder", "codebuddy", "codearts", "doubao"]
+    [
+      "qoder",
+      "qoder",
+      "codebuddy",
+      "codebuddy",
+      "codebuddy",
+      "qodercn",
+      "doubao",
+      "qodercn",
+      "doubao",
+      "codearts",
+      "doubao",
+    ]
   );
   assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.deepEqual(
@@ -916,7 +1060,7 @@ test("global cfg.cliPriority reorders candidates across platforms and overrides 
   );
   assert.deepEqual(
     queue.filter((c) => c.cli === "codebuddy").map((c) => c.logicalModel),
-    ["deepseek-flash-1214"]
+    ["deepseek-flash-1214", "kimi-k3.2-flash", "minimax-m4"]
   );
 
   const expandCfg = {
@@ -947,6 +1091,7 @@ test("cliPriority arbitration: --cli-priority > profile.poolPriority > global cf
   assert.deepEqual(resolveEffectivePlatformPriority(cfg, drain, {}), [
     "codebuddy",
     "qoder",
+    "qodercn",
     "codearts",
     "doubao",
     "codex",
@@ -999,7 +1144,15 @@ test("cfg.cliPriority composes orthogonally with budget allowedTiers", () => {
     {}
   );
   assert.ok(queue.every((c) => c.tier === "free" || c.tier === "low"));
-  assert.deepEqual(queue.map((c) => c.cli), ["qoder", "codebuddy", "codearts", "doubao"]);
+  assert.deepEqual(queue.map((c) => c.cli), [
+    "qoder",
+    "codebuddy",
+    "codebuddy",
+    "qodercn",
+    "doubao",
+    "codearts",
+    "doubao",
+  ]);
   assert.equal(queue[0].model, "DeepSeek-Flash");
   assert.ok(queue.every((c) => c.logicalModel !== "minimax-m4"));
 });
@@ -1072,6 +1225,22 @@ test("T13 clampEffortToSupported clamps unsupported efforts for Doubao models an
     "low"
   );
 
+  // kimi-k3.2-flash under budget downgrade (high -> medium -> low) on doubao
+  const kimiResolved = resolveAdapterModel(
+    "kimi-k3.2-flash",
+    defaultCfg.adapters.doubao,
+    defaultCfg.models
+  );
+  assert.equal(kimiResolved.model, "person-kimi-k3-2-flash");
+  assert.equal(
+    resolveTuning(
+      { cli: "doubao", ...kimiResolved },
+      defaultCfg.profiles.budget,
+      {}
+    ).effort,
+    "low"
+  );
+
   // mimo-v2.6-pro with --effort xhigh -> high on doubao
   const multiExpanded = expandLaneCandidates(defaultCfg.lanes.multimodal, defaultCfg);
   const doubaoMimo = multiExpanded.find((c) => c.cli === "doubao");
@@ -1090,7 +1259,7 @@ test("T13 buildAdapterCommand, drain-doubao, attachments filter, and pseudo-succ
     {}
   );
   assert.equal(doubaoMain[0].cli, "doubao");
-  assert.equal(doubaoMain[0].model, "person-deepseek-v4-1-flash-261017");
+  assert.equal(doubaoMain[0].model, "person-kimi-k3-2-flash");
 
   const cmd = buildAdapterCommand(
     doubaoMain[0],
@@ -1106,7 +1275,7 @@ test("T13 buildAdapterCommand, drain-doubao, attachments filter, and pseudo-succ
     "-p",
     "RUN_DOUBAO",
     "--model",
-    "person-deepseek-v4-1-flash-261017",
+    "person-kimi-k3-2-flash",
     "--permission-mode",
     "always_allow",
     "--output-format",
@@ -2013,4 +2182,100 @@ test("T18 E2E CLI: --post-verify success exits 0, failure exits 24, and works wi
     expectedStatus: 0,
     expectPattern: /\[Dispatch Summary\] SUCCESS/,
   });
+});
+
+test("dispatch --help and -h exit 0 and print usage and exit codes", () => {
+  const dispatchPath = path.resolve(
+    __dirname,
+    "../skills/multi-cli-agent-router/scripts/dispatch.js"
+  );
+  assert.equal(parseArgs(["--help"]).help, true);
+  assert.equal(parseArgs(["-h"]).help, true);
+  assert.equal(parseArgs(["--no-default-ignore", "--scope-warn"]).noDefaultIgnore, true);
+  assert.equal(parseArgs(["--scope-warn"]).scopeWarn, true);
+
+  for (const flag of ["--help", "-h"]) {
+    const res = spawnSync(process.execPath, [dispatchPath, flag], {
+      encoding: "utf8",
+      shell: false,
+    });
+    assert.equal(res.status, 0, `flag=${flag} stderr=${res.stderr}`);
+    assert.match(res.stdout, /--writable-paths/);
+    assert.match(res.stdout, /--scope-warn/);
+    assert.match(res.stdout, /--batch/);
+    assert.match(res.stdout, /26=SCOPE_VIOLATION/);
+  }
+});
+
+test("resolveEffectiveIgnorePaths merges defaults, cfg.ignorePaths and opts.ignorePaths and respects --no-default-ignore", () => {
+  assert.ok(DEFAULT_IGNORED_CLI_META_PATHS.includes(".codeartsdoer/**"));
+  assert.ok(DEFAULT_IGNORED_CLI_META_PATHS.includes(".security/**"));
+  assert.ok(DEFAULT_IGNORED_PATHS.includes("build/**"));
+  assert.ok(DEFAULT_IGNORED_PATHS.includes(".codeartsdoer/**"));
+
+  const merged = resolveEffectiveIgnorePaths(
+    { ignorePaths: ["memory/**", ".codeartsdoer/**"] },
+    { ignorePaths: ["tmp/**"] }
+  );
+  assert.ok(merged.includes("build/**"));
+  assert.ok(merged.includes(".codeartsdoer/**"));
+  assert.ok(merged.includes("memory/**"));
+  assert.ok(merged.includes("tmp/**"));
+  assert.equal(
+    merged.filter((p) => p === ".codeartsdoer/**").length,
+    1,
+    "deduped"
+  );
+
+  const customOnly = resolveEffectiveIgnorePaths(
+    { ignorePaths: ["memory/**"] },
+    { noDefaultIgnore: true, ignorePaths: ["tmp/**"] }
+  );
+  assert.deepEqual(customOnly, ["memory/**", "tmp/**"]);
+});
+
+test("E2E CLI: default ignore skips CLI metadata dirs (.codeartsdoer/.security) and --scope-warn downgrades violation", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const metaScript = makeT18FakeCli(aux, "fake-meta", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+      { file: ".codeartsdoer/mem-exp-config.json", content: "{}\n" },
+      { file: ".security/scan-config.json", content: "{}\n" },
+    ]);
+    const cfg1 = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: metaScript }]);
+    const res1 = runT18Dispatch(repo, aux, cfg1, ["--writable-paths", "src/pkg_a"]);
+    assert.equal(res1.status, 0, `stderr=${res1.stderr}`);
+    assert.match(res1.stderr, /\[Dispatch Summary\] SUCCESS/);
+
+    // With --no-default-ignore, .codeartsdoer triggers SCOPE_VIOLATION (26)
+    const metaScript2 = makeT18FakeCli(aux, "fake-meta2", [
+      { file: ".codeartsdoer/new.json", content: "{}\n" },
+    ]);
+    const cfg2 = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: metaScript2 }]);
+    const res2 = runT18Dispatch(repo, aux, cfg2, [
+      "--writable-paths",
+      "src/pkg_a",
+      "--no-default-ignore",
+    ]);
+    assert.equal(res2.status, 26, `stderr=${res2.stderr}`);
+    assert.match(res2.stderr, /SCOPE_VIOLATION/);
+
+    // With --scope-warn, out-of-scope write logs warning and exits 0
+    const warnScript = makeT18FakeCli(aux, "fake-warn", [
+      { file: "src/pkg_a/a.py", content: "a\n" },
+      { file: "memory/notes.md", content: "note\n" },
+    ]);
+    const cfg3 = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: warnScript }]);
+    const res3 = runT18Dispatch(repo, aux, cfg3, [
+      "--writable-paths",
+      "src/pkg_a",
+      "--scope-warn",
+    ]);
+    assert.equal(res3.status, 0, `stderr=${res3.stderr}`);
+    assert.match(res3.stderr, /\[Dispatch Scope Warning\]/);
+    assert.match(res3.stderr, /目标内已改\(1\): src\/pkg_a\/a\.py/);
+    assert.match(res3.stderr, /ScopeWarn=memory\/notes\.md/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -143,7 +143,10 @@ test("incremental writes never solidify defaultCfg and mapping edits leave lanes
   assert.deepEqual(defaultCfg.lanes, baselineLanes);
   next[1].contextWindow = "1m";
   assert.equal(raw.lanes.main.candidates[1].contextWindow, "200k");
-  assert.equal(defaultCfg.lanes.main.candidates[1], "deepseek-flash-1017");
+  assert.deepEqual(defaultCfg.lanes.main.candidates[1], {
+    model: "kimi-k3.2-flash",
+    reasoningEffort: "high",
+  });
 });
 
 test("toggle helpers, adapter upsert/delete, lane meta and profile helpers work incrementally", () => {
@@ -849,7 +852,7 @@ function makeMockAdapter(script, extra = {}) {
 }
 
 test("ADAPTER_PRESETS exposes required presets and fields", () => {
-  for (const key of ["opencode", "doubao", "claude", "codex", "gemini", "pi", "agy", "commandcode", "custom"]) {
+  for (const key of ["opencode", "qoder", "qodercn", "doubao", "claude", "codex", "gemini", "pi", "agy", "commandcode", "custom"]) {
     const preset = ADAPTER_PRESETS[key];
     assert.ok(preset, `preset ${key} exists`);
     for (const field of [
@@ -1080,6 +1083,103 @@ process.exit(0);
       const after = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
       assert.deepEqual(after.security.trustedFolders, []);
       assert.equal(JSON.stringify(after).includes("agent-router-probe-"), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  "T22 probeAdapterHeadless qodercn returns WARN on 403 pricingUrl/error_code 112 and PASS on success",
+  { timeout: 20000 },
+  async () => {
+    const tm = require("../tools/lib/trust-manager.js");
+    const dir = makeTempDir("tui-probe-qodercn-");
+    const homeDir = makeTempDir("tui-probe-qodercn-home-");
+    const markerFile = path.join(dir, "marker.json");
+    const qoderCnSettings = path.join(homeDir, ".qoder-cn", "settings.json");
+    const qoderSettings = path.join(homeDir, ".qoder", "settings.json");
+    fs.mkdirSync(path.dirname(qoderSettings), { recursive: true });
+    const qoderBefore = JSON.stringify({ permissions: { trustDirectories: ["/only-intl"] } });
+    fs.writeFileSync(qoderSettings, qoderBefore, "utf8");
+
+    const warnScript = writeMockScript(
+      dir,
+      "qodercn-403.js",
+      `
+console.log(JSON.stringify({type:"result",subtype:"error_during_execution",is_error:true,errors:["inference.remoteChat.stream failed (403): {\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"],error_code:"112",error_message:"{\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"}));
+process.exit(1);
+`
+    );
+    const passScript = writeMockScript(
+      dir,
+      "qodercn-pass.js",
+      `
+const fs = require("node:fs");
+let data = null;
+try { data = JSON.parse(fs.readFileSync(${JSON.stringify(qoderCnSettings)}, "utf8")); } catch {}
+fs.writeFileSync(${JSON.stringify(markerFile)}, JSON.stringify({ cwd: process.cwd(), settings: data }), "utf8");
+console.log('{"type":"result","subtype":"success","is_error":false}');
+process.exit(0);
+`
+    );
+    try {
+      const warnAdapter = makeMockAdapter(warnScript, {
+        quotaErrorRegex: ADAPTER_PRESETS.qodercn.quotaErrorRegex,
+        models: ADAPTER_PRESETS.qodercn.models,
+      });
+      const warnRes = await probeAdapterHeadless("qodercn", warnAdapter, "deepseek-flash-1214", {
+        timeoutMs: 5000,
+        homeDir,
+      });
+      assert.equal(warnRes.status, "WARN");
+      assert.equal(warnRes.stage, "probe");
+      assert.equal(warnRes.exitCode, 1);
+
+      // Probe again with exit 0 to exercise the pseudo-success guard on the same payload.
+      const pseudoScript = writeMockScript(
+        dir,
+        "qodercn-403-exit0.js",
+        `
+console.log(JSON.stringify({type:"result",subtype:"error_during_execution",is_error:true,errors:["inference.remoteChat.stream failed (403): {\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"],error_code:"112",error_message:"{\\"pricingUrl\\":\\"https://qoder.com.cn/pricing?client=qoder\\"}"}));
+process.exit(0);
+`
+      );
+      const pseudoRes = await probeAdapterHeadless(
+        "qodercn",
+        makeMockAdapter(pseudoScript, {
+          quotaErrorRegex: ADAPTER_PRESETS.qodercn.quotaErrorRegex,
+        }),
+        "deepseek-flash-1214",
+        { timeoutMs: 5000, homeDir }
+      );
+      assert.equal(pseudoRes.status, "WARN");
+      assert.equal(pseudoRes.exitCode, 0);
+
+      const passAdapter = makeMockAdapter(passScript, {
+        quotaErrorRegex: ADAPTER_PRESETS.qodercn.quotaErrorRegex,
+        models: ADAPTER_PRESETS.qodercn.models,
+      });
+      const passRes = await probeAdapterHeadless("qodercn", passAdapter, "deepseek-flash-1214", {
+        timeoutMs: 5000,
+        homeDir,
+      });
+      assert.equal(passRes.status, "PASS");
+      assert.equal(passRes.stage, "probe");
+      assert.equal(passRes.resolvedModel, "DeepSeek-Flash");
+
+      const marker = JSON.parse(fs.readFileSync(markerFile, "utf8"));
+      assert.ok(marker.cwd.includes("agent-router-probe-"));
+      const folders = marker.settings && marker.settings.permissions && marker.settings.permissions.trustDirectories;
+      assert.ok(Array.isArray(folders));
+      assert.ok(folders.includes(tm.normalizeTrustPath(marker.cwd, "native")));
+      assert.equal(fs.existsSync(marker.cwd), false, "probeDir should be removed after probe");
+
+      const cnAfter = JSON.parse(fs.readFileSync(qoderCnSettings, "utf8"));
+      assert.deepEqual(cnAfter.permissions.trustDirectories, []);
+      assert.equal(JSON.stringify(cnAfter).includes("agent-router-probe-"), false);
+      assert.equal(fs.readFileSync(qoderSettings, "utf8"), qoderBefore);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(homeDir, { recursive: true, force: true });
@@ -1699,6 +1799,7 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
       "codebuddy",
       "qoder",
+      "qodercn",
       "codearts",
       "doubao",
       "codex",
@@ -1707,11 +1808,12 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     state.selAdapter = 1;
     handleKeypress(state, "p", { name: "p" });
     let raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "qodercn", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
     assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
       "qoder",
       "codebuddy",
+      "qodercn",
       "codearts",
       "doubao",
       "codex",
@@ -1722,12 +1824,12 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     // j moves selected platform up; k moves it down.
     handleKeypress(state, "j", { name: "j" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "qodercn", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
 
     handleKeypress(state, "k", { name: "k" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "qodercn", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 1);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[1], "qoder");
     preview = buildLanePreview("main", state.mergedCfg, {});
@@ -1735,13 +1837,13 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
 
     handleKeypress(state, "J", { name: "J" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "codearts", "doubao", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["qoder", "codebuddy", "qodercn", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 0);
     assert.equal(getOrderedAdapterNames(state.mergedCfg)[0], "qoder");
 
     handleKeypress(state, "K", { name: "K" });
     raw = JSON.parse(fs.readFileSync(path.join(homeDir, ".agent-router.json"), "utf8"));
-    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
+    assert.deepEqual(raw.cliPriority, ["codebuddy", "qoder", "qodercn", "codearts", "doubao", "codex"]);
     assert.equal(state.selAdapter, 1);
 
     handleKeypress(state, "R", { name: "R" });
@@ -1750,6 +1852,7 @@ test("TUI Tab1 priority shortcuts p/j/k/R persist cliPriority, track selAdapter 
     assert.deepEqual(getOrderedAdapterNames(state.mergedCfg), [
       "codebuddy",
       "qoder",
+      "qodercn",
       "codearts",
       "doubao",
       "codex",
@@ -2477,13 +2580,8 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       .slice(previewIdx)
       .join("\n");
     assert.ok(
-      previewPart.includes("deepseek-flash-1214 (+1): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash"),
+      previewPart.includes("deepseek-flash-1214 (+2): ① codebuddy:deepseek-v4.1-flash → ② qoder:DeepSeek-Flash → ③ qodercn:DeepSeek-Flash"),
       `main deepseek expansion missing: ${previewPart}`
-    );
-    assert.equal(
-      previewPart.includes("minimax-m4"),
-      false,
-      "single-platform Qoder candidate must not be expanded in the preview"
     );
     const mainWideOut = stripAnsi(
       renderScreen(state, 160, 45, {
@@ -2497,39 +2595,82 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
       .slice(mainWideOut.split("\n").findIndex((l) => l.includes("Preview")))
       .join("\n");
     assert.ok(
-      mainWidePreview.includes("deepseek-flash-1017 (+1): ① codearts:huaweicloud-maas/deepseek-v4.1-flash-1017 → ② doubao:person-deepseek-v4-1-flash-261017"),
-      `main deepseek-flash-1017 multi-platform expansion missing: ${mainWidePreview}`
+      mainWidePreview.includes("kimi-k3.2-flash (+1): ① codebuddy:kimi-k3.2-flash → ② doubao:person-kimi-k3-2-flash"),
+      `main kimi-k3.2-flash multi-platform expansion missing: ${mainWidePreview}`
     );
 
-    // apex lane: all single-platform and healthy -> no-special hint in zh/en
+    // algo-opt lane: verify deepseek-flash-1017 multi-platform expansion (codearts -> doubao)
+    state.selLane = laneIdx("algo-opt");
+    const algoWideOut = stripAnsi(
+      renderScreen(state, 160, 45, {
+        lang: "zh",
+        theme: "mono",
+        glyphs: "unicode",
+      })
+    );
+    const algoWidePreview = algoWideOut
+      .split("\n")
+      .slice(algoWideOut.split("\n").findIndex((l) => l.includes("Preview")))
+      .join("\n");
+    assert.ok(
+      algoWidePreview.includes("deepseek-flash-1017 (+1): ① codearts:huaweicloud-maas/deepseek-v4.1-flash-1017 → ② doubao:person-deepseek-v4-1-flash-261017"),
+      `algo-opt deepseek-flash-1017 multi-platform expansion missing: ${algoWidePreview}`
+    );
+
+    // heavy-alt lane: single-platform codebuddy:kimi-k3.1-pro must not be expanded
+    state.selLane = laneIdx("heavy-alt");
+    const heavyOut = stripAnsi(
+      renderScreen(state, 160, 45, {
+        lang: "zh",
+        theme: "mono",
+        glyphs: "unicode",
+      })
+    );
+    const heavyPreview = heavyOut
+      .split("\n")
+      .slice(heavyOut.split("\n").findIndex((l) => l.includes("Preview")))
+      .join("\n");
+    assert.equal(
+      heavyPreview.includes("kimi-k3.1-pro"),
+      false,
+      "single-platform CodeBuddy candidate must not be expanded in the preview"
+    );
+
+    // single-platform-only lane -> no-special hint in zh/en
+    const savedApexCandidates = state.mergedCfg.lanes.apex.candidates;
+    state.mergedCfg.lanes.apex.candidates = ["gpt-6.3-astra", "gpt-6.2-sol"];
     state.selLane = laneIdx("apex");
-    for (const lang of ["zh", "en"]) {
-      const out = stripAnsi(
-        renderScreen(state, 120, 30, {
-          lang,
-          theme: "mono",
-          glyphs: "ascii",
-        })
-      );
-      const lines = out.split("\n");
-      assert.equal(lines.length, 30);
-      for (const line of lines) {
-        assert.equal(displayWidth(line), 120);
+    try {
+      for (const lang of ["zh", "en"]) {
+        const out = stripAnsi(
+          renderScreen(state, 120, 30, {
+            lang,
+            theme: "mono",
+            glyphs: "ascii",
+          })
+        );
+        const lines = out.split("\n");
+        assert.equal(lines.length, 30);
+        for (const line of lines) {
+          assert.equal(displayWidth(line), 120);
+        }
+        assert.ok(
+          out.includes(
+            lang === "zh"
+              ? "无多平台展开或异常项（均按上方单平台顺位执行）"
+              : "No multi-platform or filtered items (runs in candidate order)"
+          ),
+          `${lang}: apex preview no-special hint missing`
+        );
       }
-      assert.ok(
-        out.includes(
-          lang === "zh"
-            ? "无多平台展开或异常项（均按上方单平台顺位执行）"
-            : "No multi-platform or filtered items (runs in candidate order)"
-        ),
-        `${lang}: apex preview no-special hint missing`
-      );
+    } finally {
+      state.mergedCfg.lanes.apex.candidates = savedApexCandidates;
     }
 
-    // multimodal lane: full mimo-v2.6-pro expansion across qoder, codebuddy and doubao
+    // multimodal lane: full mimo-v2.6-pro expansion across qoder, qodercn, codebuddy and doubao
     state.selLane = laneIdx("multimodal");
     const mmOut = stripAnsi(
-      renderScreen(state, 120, 30, {
+      renderScreen(state, 160, 45, {
         lang: "zh",
         theme: "mono",
         glyphs: "unicode",
@@ -2540,7 +2681,7 @@ test("T10 Tab2 preview only expands multi-platform and abnormal items while pres
     const mmPreview = mmOut.split("\n").slice(mmPreviewIdx).join("\n");
     assert.ok(
       mmPreview.includes(
-        "mimo-v2.6-pro (+2): ① qoder:MiMo-V2.6-Pro → ② codebuddy:mimo-v2.6-pro → ③ doubao:person-mimo-v2-6-pro"
+        "mimo-v2.6-pro (+3): ① qoder:MiMo-V2.6-Pro → ② qodercn:MiMo-V2.6-Pro → ③ codebuddy:mimo-v2.6-pro → ④ doubao:person-mimo-v2-6-pro"
       ),
       `multimodal expansion missing: ${mmPreview}`
     );

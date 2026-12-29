@@ -2,32 +2,34 @@
   "meta": {
     "name": "default-cn-multi-cli",
     "version": "2.0.0",
-    "description": "五 CLI 池（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI）8 泳道默认模型定位包"
+    "description": "六 CLI 池（CodeBuddy / Qoder / Qoder CN / Huawei CodeArts / Doubao CLI / Codex CLI）8 泳道默认模型定位包"
   },
   "commanderHints": [
-    "常规 85% 编码与外部排错优先走 main（1214 主力；小改可传 --context 200k 控费）；只读侦察与日志压噪走 scout；算法/数据处理/Rust 与轻量调优走 algo-opt",
-    "UI 布局、3D 渲染、动效与空间建模优先走 ui-visual（MiniMax-M4）；main(1214) 熔断时先用 heavy-alt 异构试探 1 轮（禁派 Metal 底层）；带 --attach 的截图/录屏快修走 flash-video，含音频全模态走 multimodal",
-    "S 级终极攻坚（复杂 Debug、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移）与外部熔断收尾统一升级 apex（Codex GPT-6.3 Astra）；Apple Metal 底层留给指挥层 Opus 5.5",
-    "熔断升级：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli / --exclude-model），仍失败则升级 apex 或由主指挥层接管；平台偏好优先用 cliPriority / --cli-priority 软优先调度"
+    "常规 85% 编码与外部排错优先走 main（1214 主力，kimi-k3.2-flash 次选；小改可传 --context 200k 控费）；只读侦察与日志压噪走 scout（Hy4.1 Flash 免费/低分档，禁入主力）；算法/数据处理/Rust 与轻量调优走 algo-opt",
+    "UI 布局、3D 渲染、动效与空间建模优先走 ui-visual（MiniMax-M4）；main(1214) 熔断时先用 heavy-alt（kimi-k3.2-flash high 首位）异构试探 1 轮（禁派 Metal 底层）；带 --attach 的截图/录屏快修走 flash-video，含音频全模态走 multimodal（Kimi 无原生音频，不替代 multimodal）",
+    "S 级终极攻坚（复杂 Debug、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移）与外部熔断收尾统一升级 apex（Codex GPT-6.3 Astra 顶配，codex 禁用时自动回退 kimi-k3.2-flash max → kimi-k3.1-pro）；Apple Metal 底层留给指挥层 Opus 5.5",
+    "熔断与护栏：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli / --exclude-model）；派发 kimi-k3.2-flash 建议配合 --writable-paths 锁定目录边界防越界与输出膨胀，非 apex 泳道禁止开启 max 档；想优先某平台但保留模型顺位请用 defaultCliPriority / 泳道 cliPriority，仅在需要强行先耗尽某池时再设全局 cliPriority 或 --profile drain-*",
+    "SPEC 瘦身控费：单份任务书严控 40–80 行（≤ 4 KB），只写目标、路径边界、接口契约/锚点、必做清单与验收命令；严禁写中文伪代码、大段贴源码或重复抄写 dispatch.js 已注入的通用熔断与汇报铁律"
   ],
   "disabledClis": [],
   "disabledModels": [],
   "defaultCliPriority": [
     "codebuddy",
     "qoder",
+    "qodercn",
     "codearts",
     "doubao",
     "codex"
   ],
   "models": {
-    "hy4flash-free": {
-      "description": "CodeBuddy 零成本免费侦察与机械样板模型（只读扫描/压日志/Lint/Mock，严禁复杂业务逻辑）",
+    "hy4.1-flash-free": {
+      "description": "CodeBuddy 零成本免费侦察与机械样板模型（Hy4.1 换代，输出更精简；只读扫描/压日志/Lint/Mock，严禁复杂业务逻辑）",
       "tier": "free",
       "reasoningEffort": "high",
       "contextWindow": "1m"
     },
-    "hy4flash": {
-      "description": "CodeBuddy 低成本高速侦察与样板改码模型",
+    "hy4.1-flash": {
+      "description": "CodeBuddy 极低成本高速侦察、日志清洗与样板改码模型（Hy4.1 付费低档；禁派复杂 Debug 与终端排障）",
       "tier": "low",
       "reasoningEffort": "low",
       "contextWindow": "400k"
@@ -71,6 +73,12 @@
     "qwen4-max": {
       "description": "已撤出常规泳道（仅自定义场景备用）",
       "tier": "mid",
+      "reasoningEffort": "high",
+      "contextWindow": "400k"
+    },
+    "kimi-k3.2-flash": {
+      "description": "高智商低档异构破局、复杂 SWE 修复、硬核算法推演与视觉/视频排障模型（需配合 --writable-paths 控边界与精简汇报；非 apex 禁开 max）",
+      "tier": "low",
       "reasoningEffort": "high",
       "contextWindow": "400k"
     },
@@ -134,6 +142,7 @@
       "poolPriority": [
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "doubao",
         "codex"
@@ -145,6 +154,21 @@
     "drain-qoder": {
       "description": "优先消耗 Qoder 积分池",
       "poolPriority": [
+        "qoder",
+        "qodercn",
+        "codebuddy",
+        "codearts",
+        "doubao",
+        "codex"
+      ],
+      "allowedTiers": [],
+      "downgradeEffort": false,
+      "capContext": ""
+    },
+    "drain-qodercn": {
+      "description": "优先消耗 Qoder CN（国内版）积分池",
+      "poolPriority": [
+        "qodercn",
         "qoder",
         "codebuddy",
         "codearts",
@@ -161,6 +185,7 @@
         "codearts",
         "codebuddy",
         "qoder",
+        "qodercn",
         "doubao",
         "codex"
       ],
@@ -174,6 +199,7 @@
         "doubao",
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "codex"
       ],
@@ -187,6 +213,7 @@
         "codex",
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "doubao"
       ],
@@ -217,9 +244,10 @@
       "positionalPrompt": false,
       "quotaErrorRegex": "",
       "models": {
-        "hy4flash-free": "hy4flash-free",
-        "hy4flash": "hy4flash",
+        "hy4.1-flash-free": "hy4.1-flash",
+        "hy4.1-flash": "hy4.1-flash-paid",
         "deepseek-flash-1214": "deepseek-v4.1-flash",
+        "kimi-k3.2-flash": "kimi-k3.2-flash",
         "minimax-m4": "minimax-m4",
         "step-5": "step-5",
         "minimax-m3.1-flash": "minimax-m3.1-flash",
@@ -249,7 +277,38 @@
       "contextFlag": "",
       "attachFlag": "--attachment",
       "positionalPrompt": false,
-      "quotaErrorRegex": "",
+      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+      "models": {
+        "qwen3.8-flash": "Qwen3.8-Flash",
+        "deepseek-flash-1214": "DeepSeek-Flash",
+        "minimax-m4": "MiniMax-M4",
+        "step-5": "Step-5",
+        "qwen4-max": "Qwen4-Max",
+        "mimo-v2.6-pro": "MiMo-V2.6-Pro"
+      }
+    },
+    "qodercn": {
+      "bin": "qodercn",
+      "baseArgs": [
+        "-p",
+        "{prompt}",
+        "-m",
+        "{model}",
+        "-w",
+        "{workDir}",
+        "--yolo",
+        "--max-turns",
+        "{maxTurns}",
+        "--disallowed-tools",
+        "Bash(git commit:*),Bash(git push:*)",
+        "-o",
+        "json"
+      ],
+      "effortFlag": "--reasoning-effort",
+      "contextFlag": "",
+      "attachFlag": "--attachment",
+      "positionalPrompt": false,
+      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
       "models": {
         "qwen3.8-flash": "Qwen3.8-Flash",
         "deepseek-flash-1214": "DeepSeek-Flash",
@@ -322,6 +381,10 @@
           "id": "person-qwen4-max",
           "supportedEfforts": ["low", "high", "xhigh"]
         },
+        "kimi-k3.2-flash": {
+          "id": "person-kimi-k3-2-flash",
+          "supportedEfforts": ["low", "high", "max"]
+        },
         "kimi-k3.1-pro": {
           "id": "person-kimi-k3-1-pro-261111",
           "supportedEfforts": ["low", "medium", "high", "xhigh", "max"]
@@ -366,53 +429,61 @@
   },
   "lanes": {
     "scout": {
-      "description": "零成本/低分侦察兵：全库只读扫描、提取精确行号坐标、压缩万行编译日志、补注释/Lint/Mock（严禁承接复杂业务逻辑）",
+      "description": "零成本/低分侦察兵（Hy4.1 Flash 换代）：全库只读扫描、提取精确行号坐标、压缩万行编译日志、补注释/Lint/Mock（严禁承接复杂业务逻辑）",
       "maxTurns": 15,
       "cliPriority": [
         "codebuddy",
         "codearts",
         "qoder",
+        "qodercn",
         "doubao",
         "codex"
       ],
       "candidates": [
-        "hy4flash-free",
-        "hy4flash",
-        "openpangu-2.1-pro",
-        "qwen3.8-flash"
+        "hy4.1-flash-free",
+        "hy4.1-flash",
+        "qwen3.8-flash",
+        "openpangu-2.1-pro"
       ]
     },
     "main": {
-      "description": "85% 高频全能主力：常规功能、大模块开发、复杂交互应用、系统架构、单测与外部首选 Debug（1214 主力；CA 1017 仅放行常规业务，禁派复杂 Debug 与硬数学）",
+      "description": "85% 高频全能主力：常规功能、大模块开发、复杂交互应用、系统架构、单测与外部首选 Debug（1214 首跳，kimi-k3.2-flash high 次选；CA 1017 仅放行常规业务，禁派复杂 Debug 与硬数学）",
       "maxTurns": 25,
       "cliPriority": [
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "doubao",
         "codex"
       ],
       "candidates": [
         "deepseek-flash-1214",
-        "deepseek-flash-1017",
         {
-          "cli": "qoder",
-          "model": "minimax-m4"
-        }
+          "model": "kimi-k3.2-flash",
+          "reasoningEffort": "high"
+        },
+        "minimax-m4",
+        "deepseek-flash-1017"
       ]
     },
     "algo-opt": {
-      "description": "算法、数据处理、Rust 与轻量调优：1214 数学/优化优势 + 1017 国产第一 Rust 与数据处理；深度优化触顶直接升 apex",
+      "description": "算法、数据处理、Rust 与轻量调优：1214 数学/优化 + kimi-k3.2-flash(high) 硬核算法推演 + 1017 Rust 与数据处理；深度优化触顶直接升 apex",
       "maxTurns": 30,
       "cliPriority": [
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "doubao",
         "codex"
       ],
       "candidates": [
         "deepseek-flash-1214",
+        {
+          "model": "kimi-k3.2-flash",
+          "reasoningEffort": "high"
+        },
         "deepseek-flash-1017"
       ]
     },
@@ -421,6 +492,7 @@
       "maxTurns": 30,
       "cliPriority": [
         "qoder",
+        "qodercn",
         "codebuddy",
         "codearts",
         "doubao",
@@ -439,16 +511,21 @@
       ]
     },
     "heavy-alt": {
-      "description": "低成本异构破局与视频重型：仅作 main(1214) 熔断时异构换脑子 1 轮试探及带操作录屏的视频重型开发；禁派 Metal 底层任务，试探失败直接升 apex",
+      "description": "低成本异构破局与视频重型：kimi-k3.2-flash(high) 首位异构换脑子 1 轮试探与视频重型开发，MiniMax-M4 次选，Kimi-K3.1-Pro 冷备；禁派 Metal 底层任务，试探失败直接升 apex",
       "maxTurns": 30,
       "cliPriority": [
         "qoder",
+        "qodercn",
         "codebuddy",
         "codearts",
         "doubao",
         "codex"
       ],
       "candidates": [
+        {
+          "model": "kimi-k3.2-flash",
+          "reasoningEffort": "high"
+        },
         "minimax-m4",
         {
           "cli": "codebuddy",
@@ -457,16 +534,22 @@
       ]
     },
     "flash-video": {
-      "description": "视觉/录屏快修与低分批量单测：补齐 1214 无原生视频能力的短板；携带 --attach 时自动筛选支持附件的 CodeArts(-f) 或 Qoder(--attachment)",
+      "description": "视觉/录屏快修与低分批量单测：kimi-k3.2-flash(low) 用于录屏/视觉排障，批量单测可用 qwen3.8-flash/glm-5.3-flash/minimax-m3.1-flash（可加 --exclude-model kimi-k3.2-flash）；携带 --attach 时自动筛选支持附件的 CodeArts(-f) 或 Qoder(--attachment)",
       "maxTurns": 20,
       "cliPriority": [
         "codearts",
         "codebuddy",
         "qoder",
+        "qodercn",
         "doubao",
         "codex"
       ],
       "candidates": [
+        {
+          "model": "kimi-k3.2-flash",
+          "reasoningEffort": "low",
+          "contextWindow": "200k"
+        },
         "minimax-m3.1-flash",
         "glm-5.3-flash",
         {
@@ -477,10 +560,11 @@
       ]
     },
     "multimodal": {
-      "description": "常规低价音视频全模态特种兵：仅含音频输入解析转代码时异步调用；高难音视频工程直接升 apex",
+      "description": "常规低价音视频全模态特种兵：仅含音频输入解析转代码时异步调用（Kimi 无原生音频能力，不替代此泳道）；高难音视频工程直接升 apex",
       "maxTurns": 15,
       "cliPriority": [
         "qoder",
+        "qodercn",
         "codebuddy",
         "codearts",
         "doubao",
@@ -491,18 +575,27 @@
       ]
     },
     "apex": {
-      "description": "S 级终极攻坚与熔断收尾：Rust 硬工程、复杂 UI Layout、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移、全模态硬骨头；Apple Metal 底层仍留给 Opus 5.5",
+      "description": "S 级终极攻坚与熔断收尾：Codex GPT-6.3 Astra / GPT-6.2 Sol 顶配，codex 禁用或耗尽时自动回退 kimi-k3.2-flash(max) → kimi-k3.1-pro(high)；Apple Metal 底层仍留给 Opus 5.5",
       "maxTurns": 40,
       "cliPriority": [
         "codex",
         "codebuddy",
         "qoder",
+        "qodercn",
         "codearts",
         "doubao"
       ],
       "candidates": [
         "gpt-6.3-astra",
-        "gpt-6.2-sol"
+        "gpt-6.2-sol",
+        {
+          "model": "kimi-k3.2-flash",
+          "reasoningEffort": "max"
+        },
+        {
+          "model": "kimi-k3.1-pro",
+          "reasoningEffort": "high"
+        }
       ]
     }
   }

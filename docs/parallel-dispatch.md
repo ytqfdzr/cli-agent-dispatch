@@ -93,7 +93,7 @@ Manifest 为纯 JSON 对象，任务 `spec` 的相对路径按 `baseDir` / Manif
 
 ### 2.4 默认 `ignorePaths`
 
-未显式声明时默认使用以下 7 条（与 `dispatch.js` 的 `DEFAULT_IGNORED_BUILD_PATHS` 一致）：
+未显式声明时默认使用 `dispatch.js` 的 `DEFAULT_IGNORED_PATHS`（7 条构建产物 + 6 条常见外部 CLI 运行时元数据目录）：
 
 ```json
 [
@@ -103,9 +103,17 @@ Manifest 为纯 JSON 对象，任务 `spec` 的相对路径按 `baseDir` / Manif
   "**/__pycache__/**",
   "**/*.pyc",
   ".pytest_cache/**",
-  "compile_commands.json"
+  "compile_commands.json",
+  ".codeartsdoer/**",
+  ".security/**",
+  ".pytest_tmp/**",
+  ".claude/**",
+  ".qoder/**",
+  ".codebuddy/**"
 ]
 ```
+
+> 即使在 Manifest 中自定义了非空 `ignorePaths`，编排器仍会自动附加 6 条 CLI 元数据忽略模式（防止 `codearts` 等工具自建隐藏配置目录误触 `SCOPE_VIOLATION`）；仅当显式写 `ignorePaths: []` 时才彻底关闭默认忽略。单任务派单同样默认启用该忽略集，可用 `--no-default-ignore` 关闭，或在非 worktree 共享工作区加 `--scope-warn` 降级为告警不中断。
 
 `ignorePaths` 同时作用于：越界审计（忽略的改动不计入 `SCOPE_VIOLATION`）、成功后的快照采集（忽略的产物不进入 snapshot）、冲突检查时的文件统计。
 

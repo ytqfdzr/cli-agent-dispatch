@@ -2,7 +2,7 @@
 
 一个**零第三方依赖、声明式可扩展**的多 CLI 编程 Agent 协同路由引擎与标准 Agent Skill。
 
-通过将**顶层规划/终审（Antigravity Pro）**与**底层多 CLI 代码执行（CodeBuddy / Qoder / CodeArts / Doubao / Codex / Claude / OpenCode / Pi / AGY / CommandCode 等）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
+通过将**顶层规划/终审（Antigravity Pro）**与**底层多 CLI 代码执行（CodeBuddy / Qoder / Qoder CN / CodeArts / Doubao / Codex / Claude / OpenCode / Pi / AGY / CommandCode 等）**彻底解耦，实现多配额池错峰并发、故障自动冷却切换、动态思考/上下文控费与物理隔离并行开发。
 
 ## 核心特性
 
@@ -21,7 +21,7 @@
 | 角色 | 位置 | 内容 |
 | :--- | :--- | :--- |
 | **纯框架 Skill** | `skills/multi-cli-agent-router/` | 零硬编码具体模型的调度引擎；`assets/config.default.json` 仅保留 `version`、`cooldownMinutes`、`timeoutMinutes`、空的 `models` / `adapters` / `lanes`，以及基础 `quality` / `budget` 策略与空 `hooks` |
-| **官方默认定位包** | [presets/default.preset.json](presets/default.preset.json) | 仓库自带的五 CLI（CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI）8 泳道模型定位包，含具体模型目录、CLI 模板、泳道与策略 |
+| **官方默认定位包** | [presets/default.preset.json](presets/default.preset.json) | 仓库自带的六 CLI（CodeBuddy / Qoder / Qoder CN / Huawei CodeArts / Doubao CLI / Codex CLI）8 泳道模型定位包，含具体模型目录、CLI 模板、泳道与策略 |
 | **用户增量配置** | `~/.agent-router.json` | 个人全局定制：`extends` 指向定位包，以及 `disabledClis`、自定义 `adapters.<name>.bin`、映射与个人策略微调 |
 | **项目级覆盖** | `.specs/router.config.json` | 单项目专属泳道、hooks 与局部覆盖（同样支持 `extends`） |
 
@@ -79,7 +79,8 @@
 | 平台 | 适配状态 | 接入方式 | 说明 / 失败原因 |
 | :--- | :---: | :--- | :--- |
 | **CodeBuddy** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、逻辑模型映射、冷却正则与目录信任驱动 |
-| **Qoder** | `✓` | 默认定位包内置 | 已预置在 `presets/default.preset.json`：无头命令模板、`--attachment` 附件支持、逻辑模型映射与目录信任驱动 |
+| **Qoder** | `✓` | 默认定位包内置 | 已真机实测 `1.1.107`（国际版 `qoder`，`~/.qoder/settings.json`）：无头命令模板、`--attachment` 附件支持、逻辑模型映射与目录信任驱动 |
+| **Qoder CN (`qodercn`)** | `✓` | 默认定位包内置 | 已真机实测 `1.2.2`（国内版 `qodercn` / `qoder-cn`，独立配额池与 `~/.qoder-cn/settings.json` 信任映射）：支持 `--attachment`、`--reasoning-effort`，规避 `--context-window 200k` 崩溃，拦截 `qodercli login` 与 `403 pricingUrl / error_code:"112"` |
 | **Huawei CodeArts（码道）** | `✓` | 默认定位包内置 | 已真机实测（模型 ID/附件/伪成功拦截/目录信任）；预置无头命令模板、`--auto` 目录信任驱动与伪 `exit=0` 拦截 |
 | **Doubao CLI（豆包）** | `✓` | 默认定位包内置 | 已真机实测（真实模型 ID/分模型 effort 强校验自动夹紧/JSON 输出与伪成功拦截/免目录信任沙箱执行） |
 | **Claude Code** | `✓` | TUI 一键预设 | 已真机实测 `2.1.x`（`-p` + `bypassPermissions` + `--disallowedTools` + `--effort`/JSON 与模型错误拦截/内置 `~/.claude.json` 目录信任驱动） |
@@ -91,7 +92,7 @@
 | **Gemini CLI** | `?` | TUI 一键预设 | TUI 提供可选模板与目录信任驱动，待实测适配 |
 | **自定义 CLI** | `?` | TUI / 声明式配置 | 在 `agent-router-tui` 按 `a` 选自定义模板，经“存在性 + 隔离无头探活”两阶段校验后按需接入 |
 
-> 适配说明：以上标注 `✓` 的 10 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI 可在 `agent-router-tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
+> 适配说明：以上标注 `✓` 的 11 家 CLI 均已完成真机无头执行、错误/伪成功拦截与探活验证（其中 CodeBuddy / Qoder / Qoder CN / Huawei CodeArts / Doubao CLI / Codex CLI 内置在 `presets/default.preset.json`，Claude Code / OpenCode / Pi / Antigravity CLI / CommandCode CLI 可在 `agent-router-tui` Tab 1 按 `a` 一键添加）。各平台无头参数对比、鉴权变量、目录信任及实测避坑细节见 [docs/adapters.md](docs/adapters.md)。
 
 ### 3. 环境体检与查看泳道
 ```bash
@@ -113,7 +114,7 @@ npm run tui
 
 | 视图 | 核心能力与常用快捷键 |
 | :--- | :--- |
-| **Tab 1：平台与映射** | 管理 CLI 适配器：按 `a` 从内置预设（OpenCode / CodeBuddy / Qoder / Huawei CodeArts / Doubao CLI / Claude Code / Codex CLI / Antigravity CLI (agy) / CommandCode CLI / Gemini CLI / Pi / 自定义）新增，按 `e` 编辑、`Space` 启停、`d` 删除、`t` 执行两阶段无头探活（存在性 + 隔离无头调用，返回 `PASS`/`WARN`/`FAIL`）、`m` 进入逻辑模型到平台 ID 的映射子视图；按 `j`/`k`（或 `J`/`K`）上移/下移平台优先级、`p` 置顶为 `#1`、`R` 恢复默认 |
+| **Tab 1：平台与映射** | 管理 CLI 适配器：按 `a` 从内置预设（OpenCode / CodeBuddy / Qoder / Qoder (CN) / Huawei CodeArts / Doubao CLI / Claude Code / Codex CLI / Antigravity CLI (agy) / CommandCode CLI / Gemini CLI / Pi / 自定义）新增，按 `e` 编辑、`Space` 启停、`d` 删除、`t` 执行两阶段无头探活（存在性 + 隔离无头调用，返回 `PASS`/`WARN`/`FAIL`）、`m` 进入逻辑模型到平台 ID 的映射子视图；按 `j`/`k`（或 `J`/`K`）上移/下移平台优先级、`p` 置顶为 `#1`、`R` 恢复默认 |
 | **Tab 2：模型与泳道** | 按 `M` 在“泳道与候选”和“逻辑模型目录”之间切换，支持增删改泳道与候选、`j`/`k`（或 `J`/`K`）调序、`p` 置顶、单泳道参数覆写（标 `*`），并在底部实时预览生效回退链与过滤/冷却状态 |
 | **Tab 3：策略与冷却** | 按 `Enter` 设为默认策略、`a`/`e` 新建或编辑策略、`c`/`C` 清除单个或全部冷却记录、`i` 一键导入定位包、`x` 导出脱敏定位包 |
 | **Tab 4：目录信任** | 跨 CLI 批量管理工作目录信任，避免无头派单触发“文件夹未被信任”。内置 **7 个驱动**：CodeArts、CodeBuddy、Qoder、Qoder (CN)、Claude Code、Codex（无损 TOML 编辑）、Gemini CLI，并支持自定义适配器声明 `adapters.<name>.trust`（`json-array` / `json-map` / `json-nested-bool` / `json-project-record`）。自动识别精确信任、父目录继承信任与损坏配置保护；按 `Space` 勾选、`a` 全选/全不选、`e` 修改目标目录、`u` 切上级目录（便于为多个 `git worktree` 统一信任父目录）、`Enter` 批量应用信任、`x` 批量取消信任 |

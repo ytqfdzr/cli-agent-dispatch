@@ -19,9 +19,9 @@ const PRESENCE_TIMEOUT_MS = 5000;
 const UNKNOWN_OPTION_RE =
   /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 const PSEUDO_SUCCESS_RE =
-  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
+  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 
 function isStructuredJsonSuccess(stdoutText) {
   const trimmed = String(stdoutText || "").trim();
@@ -204,11 +204,47 @@ const ADAPTER_PRESETS = {
       "json",
     ],
     effortFlag: "--reasoning-effort",
-    contextFlag: "--context-window",
+    contextFlag: "",
     attachFlag: "--attachment",
     positionalPrompt: false,
-    quotaErrorRegex: "",
+    quotaErrorRegex:
+      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
     sampleModel: "DeepSeek-Flash",
+  },
+  qodercn: {
+    key: "qodercn",
+    label: "Qoder (CN)",
+    bin: "qodercn",
+    baseArgs: [
+      "-p",
+      "{prompt}",
+      "-m",
+      "{model}",
+      "-w",
+      "{workDir}",
+      "--yolo",
+      "--max-turns",
+      "{maxTurns}",
+      "--disallowed-tools",
+      "Bash(git commit:*),Bash(git push:*)",
+      "-o",
+      "json",
+    ],
+    effortFlag: "--reasoning-effort",
+    contextFlag: "",
+    attachFlag: "--attachment",
+    positionalPrompt: false,
+    quotaErrorRegex:
+      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+    sampleModel: "DeepSeek-Flash",
+    models: {
+      "qwen3.8-flash": "Qwen3.8-Flash",
+      "deepseek-flash-1214": "DeepSeek-Flash",
+      "minimax-m4": "MiniMax-M4",
+      "step-5": "Step-5",
+      "qwen4-max": "Qwen4-Max",
+      "mimo-v2.6-pro": "MiMo-V2.6-Pro",
+    },
   },
   codearts: {
     key: "codearts",

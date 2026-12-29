@@ -164,14 +164,14 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     assert.equal(state.presetError, null);
     assert.ok(state.activePresets.length >= 1);
 
-    // Tab1 shows the five configured platforms.
+    // Tab1 shows the six configured platforms.
     press(state, "1", { name: "1" });
     const adapterNames = Object.keys(state.mergedCfg.adapters || {});
-    assert.deepEqual(adapterNames, ["codebuddy", "qoder", "codearts", "doubao", "codex"]);
+    assert.deepEqual(adapterNames, ["codebuddy", "qoder", "qodercn", "codearts", "doubao", "codex"]);
 
     // Tab2 shows the configured logical models and lanes.
     press(state, "2", { name: "2" });
-    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 15);
+    assert.equal(Object.keys(state.mergedCfg.models || {}).length, 16);
     assert.equal(Object.keys(state.mergedCfg.lanes || {}).length, 8);
 
     // Edit model mapping: m -> e -> Ctrl+S.
@@ -182,13 +182,13 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     press(state, "e", { name: "e" });
     assert.ok(state.modal);
     assert.equal(state.modal.purpose, "mapping-edit");
-    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
-    setFieldValue(state.modal, "resolvedId", "hy4flash-free-custom");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4.1-flash-free");
+    setFieldValue(state.modal, "resolvedId", "hy4.1-flash-custom");
     submitFormKey(state);
     assert.equal(state.modal, null);
     assert.equal(
-      state.mergedCfg.adapters.codebuddy.models["hy4flash-free"],
-      "hy4flash-free-custom"
+      state.mergedCfg.adapters.codebuddy.models["hy4.1-flash-free"],
+      "hy4.1-flash-custom"
     );
     press(state, "escape", { name: "escape" });
 
@@ -200,12 +200,12 @@ test("TUI edits via handleKeypress stay 100% consistent with backend loadMergedC
     press(state, "e", { name: "e" });
     assert.ok(state.modal);
     assert.equal(state.modal.purpose, "lane-candidate-edit");
-    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4.1-flash-free");
     setFieldValue(state.modal, "contextWindow", "1m");
     submitFormKey(state);
     assert.equal(state.modal, null);
     assert.deepEqual(state.mergedCfg.lanes.scout.candidates[0], {
-      model: "hy4flash-free",
+      model: "hy4.1-flash-free",
       contextWindow: "1m",
     });
 
@@ -273,7 +273,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
       cooldownFile,
       presets: [mockPresetPath],
     });
-    assert.equal(Object.keys(state.mergedCfg.adapters).length, 5);
+    assert.equal(Object.keys(state.mergedCfg.adapters).length, 6);
     assert.equal(state.presetError, null);
 
     // Mapping subview edit (openMappingForm).
@@ -317,7 +317,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
     press(state, "e", { name: "e" });
     assert.ok(state.modal);
     assert.equal(state.modal.purpose, "lane-candidate-edit");
-    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4flash-free");
+    assert.equal(fieldValue(state.modal, "logicalModel"), "hy4.1-flash-free");
     assert.equal(
       state.modal.fields.some((f) => f.key === "resolvedId"),
       false,
@@ -325,7 +325,7 @@ test("MODULE_NOT_FOUND regressions: mapping edit, candidate edit, mapping probe 
     );
     const modelField = state.modal.fields.find((f) => f.key === "logicalModel");
     assert.equal(modelField.type, "enum");
-    assert.ok(modelField.options.includes("hy4flash-free"));
+    assert.ok(modelField.options.includes("hy4.1-flash-free"));
     press(state, "escape", { name: "escape" });
 
     // Edit preset adapter (e): probeModel falls back to first mapped model key.
@@ -372,6 +372,7 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   for (const key of [
     "codebuddy",
     "qoder",
+    "qodercn",
     "codearts",
     "doubao",
     "opencode",
@@ -388,8 +389,27 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   assert.equal(ADAPTER_PRESETS.codebuddy.effortFlag, "--effort");
   assert.equal(ADAPTER_PRESETS.codebuddy.contextFlag, "--context-window");
   assert.equal(ADAPTER_PRESETS.qoder.effortFlag, "--reasoning-effort");
-  assert.equal(ADAPTER_PRESETS.qoder.contextFlag, "--context-window");
+  assert.equal(ADAPTER_PRESETS.qoder.contextFlag, "");
   assert.equal(ADAPTER_PRESETS.qoder.attachFlag, "--attachment");
+  assert.equal(
+    ADAPTER_PRESETS.qoder.quotaErrorRegex,
+    "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)"
+  );
+  assert.equal(ADAPTER_PRESETS.qodercn.key, "qodercn");
+  assert.equal(ADAPTER_PRESETS.qodercn.label, "Qoder (CN)");
+  assert.equal(ADAPTER_PRESETS.qodercn.bin, "qodercn");
+  assert.equal(ADAPTER_PRESETS.qodercn.effortFlag, "--reasoning-effort");
+  assert.equal(ADAPTER_PRESETS.qodercn.contextFlag, "");
+  assert.equal(ADAPTER_PRESETS.qodercn.attachFlag, "--attachment");
+  assert.equal(ADAPTER_PRESETS.qodercn.positionalPrompt, false);
+  assert.equal(ADAPTER_PRESETS.qodercn.sampleModel, "DeepSeek-Flash");
+  for (const field of ["bin", "baseArgs", "effortFlag", "contextFlag", "attachFlag", "quotaErrorRegex", "models"]) {
+    assert.deepEqual(
+      ADAPTER_PRESETS.qodercn[field],
+      preset.adapters.qodercn[field],
+      `qodercn.${field} matches preset adapters.qodercn`
+    );
+  }
   assert.equal(ADAPTER_PRESETS.codearts.effortFlag, "--variant");
   assert.equal(ADAPTER_PRESETS.codearts.attachFlag, "-f");
   assert.equal(ADAPTER_PRESETS.codearts.positionalPrompt, true);
@@ -402,7 +422,7 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   assert.equal(ADAPTER_PRESETS.doubao.attachFlag, "");
   assert.equal(ADAPTER_PRESETS.doubao.positionalPrompt, false);
   assert.equal(ADAPTER_PRESETS.doubao.quotaErrorRegex, preset.adapters.doubao.quotaErrorRegex);
-  for (const key of ["codebuddy", "qoder", "doubao"]) {
+  for (const key of ["codebuddy", "qoder", "qodercn", "doubao"]) {
     assert.deepEqual(
       ADAPTER_PRESETS[key].baseArgs,
       preset.adapters[key].baseArgs,

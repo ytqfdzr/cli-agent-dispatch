@@ -147,11 +147,17 @@ function loadAndValidateManifest(manifestPath, cfg, opts = {}) {
   const setupCmd = normalizeCmdList(raw.setupCmd, "setupCmd");
   let ignorePaths;
   if (raw.ignorePaths === undefined) {
-    ignorePaths = dispatch.DEFAULT_IGNORED_BUILD_PATHS.slice();
+    ignorePaths = dispatch.DEFAULT_IGNORED_PATHS.slice();
   } else {
     ignorePaths = validateStringArray(raw.ignorePaths, "ignorePaths").map((p) =>
       dispatch.normalizeRelPath(p)
     );
+    if (ignorePaths.length > 0) {
+      for (const metaPat of dispatch.DEFAULT_IGNORED_CLI_META_PATHS || []) {
+        const norm = dispatch.normalizeRelPath(metaPat);
+        if (norm && !ignorePaths.includes(norm)) ignorePaths.push(norm);
+      }
+    }
   }
   const failFast = raw.failFast === undefined ? false : Boolean(raw.failFast);
   const allowDirtyBase = raw.allowDirtyBase === undefined ? false : Boolean(raw.allowDirtyBase);
@@ -857,6 +863,102 @@ function formatTable(headers, rows, maxWidths = {}) {
   return out.join("\n");
 }
 
+function extractFailureReason(logPath) {
+  try {
+    if (!logPath || !fs.existsSync(logPath)) return null;
+    const raw = fs.readFileSync(logPath, "utf8");
+    const tail = raw.length > 16384 ? raw.slice(-16384) : raw;
+    const lines = tail
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(
+        (l) =>
+          l.length > 0 &&
+          !/^=+\s*\[agent-router\]\s*(START|END)\b/.test(l) &&
+          !/^\[agent-router\]\s*(worktree ready|dispatch args):/.test(l)
+      );
+    if (lines.length === 0) return null;
+    const summaryLine = [...lines].reverse().find((l) => l.includes("[Dispatch Summary]"));
+    const detailLine = [...lines]
+      .reverse()
+      .find((l) =>
+        /\[(Dispatch Scope Violation|Dispatch Fallback|Dispatch Timeout|Dispatch Pseudo-Success|Hook:postVerify|AutoTrust)\]|^(错误:|参数错误:|Error:)/i.test(
+          l
+        )
+      );
+    const chosen = [];
+    if (detailLine && detailLine !== summaryLine) chosen.push(detailLine);
+    if (summaryLine) chosen.push(summaryLine);
+    if (chosen.length === 0) {
+      chosen.push(...lines.slice(-2));
+    }
+    const merged = chosen.join(" | ").replace(/\s+/g, " ").trim();
+    return merged.length > 240 ? merged.slice(0, 237) + "..." : merged;
+  } catch {
+    return null;
+  }
+}
+
+function preflightBatchClis(manifest, cfg, opts = {}) {
+  const binChecker = typeof opts.binChecker === "function" ? opts.binChecker : dispatch.checkBinExists;
+  const binCache = new Map();
+  const checkBin = (bin) => {
+    if (!bin) return false;
+    if (binCache.has(bin)) return binCache.get(bin);
+    const ok = Boolean(binChecker(bin));
+    binCache.set(bin, ok);
+    return ok;
+  };
+  const issues = [];
+  const adapters = (cfg && cfg.adapters) || {};
+  const lanes = (cfg && cfg.lanes) || {};
+  for (const task of manifest.tasks) {
+    const laneCfg = lanes[task.lane];
+    if (!laneCfg) {
+      issues.push({ taskId: task.id, reason: `未定义泳道 "${task.lane}"` });
+      continue;
+    }
+    const { queue } = dispatch.selectCandidates(
+      laneCfg,
+      cfg,
+      {
+        profile: task.profile || manifest.profile,
+        cliFilter: task.cli,
+        cliPriority: task.cliPriority,
+        attachments: task.attach || [],
+      },
+      {}
+    );
+    if (queue.length === 0) {
+      issues.push({
+        taskId: task.id,
+        reason: task.cli
+          ? `指定 CLI "${task.cli}" 在泳道 "${task.lane}" 下无可用候选（检查 disabledClis 或 --attach）`
+          : `泳道 "${task.lane}" 下无可用候选（检查 disabledClis / profile / attach）`,
+      });
+      continue;
+    }
+    const checked = [];
+    let anyAvailable = false;
+    for (const c of queue) {
+      const adapter = adapters[c.cli];
+      const bin = (adapter && adapter.bin) || c.cli;
+      if (checkBin(bin)) {
+        anyAvailable = true;
+        break;
+      }
+      if (!checked.includes(`${c.cli}(${bin})`)) checked.push(`${c.cli}(${bin})`);
+    }
+    if (!anyAvailable) {
+      issues.push({
+        taskId: task.id,
+        reason: `全部候选 CLI 均不可执行/未在 PATH 中找到: ${checked.join(", ")}`,
+      });
+    }
+  }
+  return issues;
+}
+
 function printSummary(state) {
   const tasks = Object.values(state.tasks).sort(
     (a, b) => (a.wave || 0) - (b.wave || 0)
@@ -877,6 +979,18 @@ function printSummary(state) {
       rows
     )
   );
+  const failedTasks = tasks.filter((t) => t.status !== "passed" && t.status !== "skipped");
+  if (failedTasks.length > 0) {
+    console.log("\n失败详情:");
+    for (const t of failedTasks) {
+      const detail =
+        t.error ||
+        (t.violations && t.violations.length > 0 ? `violations=${t.violations.join(",")}` : "") ||
+        (t.conflicts && t.conflicts.length > 0 ? `conflicts=${t.conflicts.join(",")}` : "") ||
+        `exit=${t.exitCode ?? "-"}`;
+      console.log(`  - ${t.id} (${t.status}): ${detail}`);
+    }
+  }
   console.log(`\nRunId: ${state.runId}`);
   console.log(`State: ${state.stateFile || ""}`);
   console.log("审阅指引: 任务成果保存在各自隔离的 git worktree 与 task 分支中，默认绝不自动合并到主分支；");
@@ -1032,6 +1146,7 @@ async function runTask(ctx) {
     }
     if (task.writablePaths.length > 0) args.push("--writable-paths", task.writablePaths.join(","));
     if (ignorePaths.length > 0) args.push("--ignore-paths", ignorePaths.join(","));
+    else args.push("--no-default-ignore");
     for (const cmd of task.postVerify) args.push("--post-verify", cmd);
     for (const pr of opts.presets || []) args.push("--preset", pr);
     if (opts.configPath) args.push("--config", opts.configPath);
@@ -1119,6 +1234,7 @@ async function runTask(ctx) {
         const m = text.match(/\[Dispatch Scope Violation\][^:]*:\s*([^\r\n]+)/);
         if (m) {
           violations = m[1]
+            .split("|")[0]
             .split(",")
             .map((s) => dispatch.normalizeRelPath(s))
             .filter(Boolean);
@@ -1139,6 +1255,7 @@ async function runTask(ctx) {
         exitCode: 24,
         executedBy,
         changedFiles,
+        error: extractFailureReason(logPath),
         durationSec: elapsed(),
       };
     }
@@ -1151,7 +1268,7 @@ async function runTask(ctx) {
         ? exitInfo.error.message
         : exitInfo.signal
           ? `worker 被信号终止: ${exitInfo.signal}`
-          : null,
+          : extractFailureReason(logPath),
       durationSec: elapsed(),
     };
   } catch (err) {
@@ -1325,7 +1442,7 @@ async function runScheduler(p) {
                   );
                 } else {
                   console.log(
-                    `[Wave ${st.wave}][FAIL] ${id} exit=${res.exitCode} (${res.status})`
+                    `[Wave ${st.wave}][FAIL] ${id} exit=${res.exitCode} (${res.status})${st.error ? ` | ${st.error}` : ""}`
                   );
                 }
                 return res;
@@ -1491,6 +1608,15 @@ async function runBatch(opts = {}, ctx = {}) {
   if (opts.dryRun) {
     printDryRun(manifest, plan, cfg);
     return 0;
+  }
+
+  const cliIssues = preflightBatchClis(manifest, cfg, opts);
+  if (cliIssues.length > 0) {
+    console.error("[Batch] CLI 可用性预检失败（未创建任何 worktree）:");
+    for (const issue of cliIssues) {
+      console.error(`  - ${issue.taskId}: ${issue.reason}`);
+    }
+    return 1;
   }
 
   // Git repo & dirty check
@@ -1885,6 +2011,8 @@ module.exports = {
   detectConcurrentScopeConflicts,
   renderEnvVars,
   selectSpreadRouting,
+  extractFailureReason,
+  preflightBatchClis,
   captureTaskSnapshot,
   prepareTaskWorktree,
   runBatch,

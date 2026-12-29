@@ -1016,3 +1016,76 @@ test("management: dry-run creates nothing & previews routing/env; cleanup protec
     rmTmp(tmpRoot);
   }
 });
+
+test("batch ignorePaths auto-protects CLI metadata dirs, extractFailureReason summarizes logs, and preflight catches missing CLIs", () => {
+  const tmpRoot = mkTmpRoot("meta-preflight");
+  try {
+    const repoDir = path.join(tmpRoot, "repo");
+    initRepo(repoDir);
+    const s1 = writeSpec(tmpRoot, "t1");
+    const { cfgPath } = writeConfig(tmpRoot);
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+
+    // 1. Default and custom non-empty ignorePaths both include CLI metadata dirs
+    const mDefault = orchestrate.loadAndValidateManifest(
+      writeManifest(tmpRoot, "m-def", {
+        tasks: [{ id: "t1", spec: s1, lane: "t19-main" }],
+      }),
+      cfg,
+      { baseDir: repoDir }
+    );
+    assert.ok(mDefault.ignorePaths.includes(".codeartsdoer/**"));
+    assert.ok(mDefault.ignorePaths.includes(".security/**"));
+
+    const mCustom = orchestrate.loadAndValidateManifest(
+      writeManifest(tmpRoot, "m-cust", {
+        ignorePaths: ["custom/**"],
+        tasks: [{ id: "t1", spec: s1, lane: "t19-main" }],
+      }),
+      cfg,
+      { baseDir: repoDir }
+    );
+    assert.ok(mCustom.ignorePaths.includes("custom/**"));
+    assert.ok(mCustom.ignorePaths.includes(".codeartsdoer/**"));
+
+    // 2. extractFailureReason pulls high-signal lines from log tail
+    const fakeLog = path.join(tmpRoot, "fail.log");
+    fs.writeFileSync(
+      fakeLog,
+      [
+        "===== [agent-router] START =====",
+        "[agent-router] worktree ready: /tmp/wt",
+        "[Dispatch Fallback] cli1:m1 触发额度/套餐/启动故障，记录冷却(cli1:*)并切换下一候选...",
+        "[Dispatch Summary] FAILED (exit=1) | ExecutedBy=cli2:m2 | Model=m2 | DirtyChanged=false",
+        "===== [agent-router] END code=1 signal= time=2026-12-29 =====",
+      ].join("\n"),
+      "utf8"
+    );
+    const reason = orchestrate.extractFailureReason(fakeLog);
+    assert.ok(reason && reason.includes("[Dispatch Summary] FAILED (exit=1)"));
+    assert.ok(reason.includes("[Dispatch Fallback]"));
+
+    // 3. preflightBatchClis catches missing CLI bins without touching git worktrees
+    const missingCfg = {
+      adapters: {
+        ghost: { bin: "definitely-nonexistent-cli-xyz-99999", baseArgs: [], models: { m1: "m1" } },
+      },
+      lanes: {
+        "t19-main": { maxTurns: 10, candidates: [{ cli: "ghost", model: "m1" }] },
+      },
+    };
+    const issues = orchestrate.preflightBatchClis(mDefault, missingCfg, {
+      binChecker: () => null,
+    });
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].taskId, "t1");
+    assert.match(issues[0].reason, /不可执行|未在 PATH/);
+
+    const okIssues = orchestrate.preflightBatchClis(mDefault, missingCfg, {
+      binChecker: () => "/usr/bin/ghost",
+    });
+    assert.equal(okIssues.length, 0);
+  } finally {
+    rmTmp(tmpRoot);
+  }
+});

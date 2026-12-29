@@ -1090,6 +1090,44 @@ test("T11 resolveTrustIdsForCli resolves qoder/qoder-cn and codearts adapters", 
   }
 });
 
+test("T22 qodercn/qoder-cn trust resolution and auto trust only touch ~/.qoder-cn/settings.json", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-qodercn-");
+  try {
+    // Both aliases precisely map to the built-in qoder-cn driver, even when ~/.qoder exists.
+    fs.mkdirSync(path.join(homeDir, ".qoder"), { recursive: true });
+    assert.deepEqual(tm.resolveTrustIdsForCli("qodercn", { bin: "qodercn" }, homeDir), ["qoder-cn"]);
+    assert.deepEqual(tm.resolveTrustIdsForCli("qoder-cn", { bin: "qoder-cn" }, homeDir), ["qoder-cn"]);
+    assert.deepEqual(tm.resolveTrustIdsForCli("qoder-cn", undefined, homeDir), ["qoder-cn"]);
+
+    // Keep existing qoder behavior intact for comparison.
+    assert.deepEqual(tm.resolveTrustIdsForCli("qoder", { bin: "qoder" }, homeDir), ["qoder"]);
+
+    const qoderConfig = path.join(homeDir, ".qoder", "settings.json");
+    const qoderCnConfig = path.join(homeDir, ".qoder-cn", "settings.json");
+    writeJson(qoderConfig, { permissions: { trustDirectories: ["/existing/only"] } });
+    const qoderBefore = fs.readFileSync(qoderConfig, "utf8");
+
+    const res = tm.ensureAutoTrustForCli(
+      "qodercn",
+      { adapters: { qodercn: { bin: "qodercn" } } },
+      workDir,
+      { homeDir }
+    );
+    assert.equal(res.blocked, false);
+    assert.deepEqual(res.applied, ["qoder-cn"]);
+    assert.equal(fs.existsSync(qoderCnConfig), true);
+    assert.ok(
+      readJson(qoderCnConfig).permissions.trustDirectories.includes(
+        tm.normalizeTrustPath(workDir, "native")
+      )
+    );
+    assert.equal(fs.readFileSync(qoderConfig, "utf8"), qoderBefore);
+    assert.deepEqual(readJson(qoderConfig).permissions.trustDirectories, ["/existing/only"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("T11 ensureAutoTrustForCli writes minimally, skips inherited, blocks unsafe, protects corrupt JSON and locks", () => {
   const { root, homeDir, workDir } = setupDirs("trust-auto-");
   try {

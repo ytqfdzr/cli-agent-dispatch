@@ -1283,6 +1283,9 @@ function isUnsafeAutoTrustDir(dirPath, homeDir = os.homedir()) {
 }
 
 function resolveTrustIdsForCli(cli, adapter, homeDir = os.homedir()) {
+  if (cli === "qodercn" || cli === "qoder-cn") {
+    return ["qoder-cn"];
+  }
   if (cli === "qoder") {
     const bin = adapter && typeof adapter.bin === "string" ? adapter.bin : "";
     if (/qoder[-_]?cn/i.test(bin)) return ["qoder-cn"];

@@ -11,10 +11,10 @@ const SKILL_DIR = path.resolve(__dirname, "..");
 const trustManager = require("./trust-manager.js");
 
 const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort)/i;
+  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|authentication required|invalid model selection|"status":"ERROR"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
 
 const PLATFORM_COOLDOWN_RE =
-  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required|Authentication failed|Your API key has expired|cmdc login|cmd login)/i;
+  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|authentication required|Authentication failed|Your API key has expired|cmdc login|cmd login|qodercli login|pricingUrl|"error_code":"112")/i;
 
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
@@ -255,6 +255,8 @@ function parseArgs(argv) {
     "--batch-cleanup": (v) => (args.batchCleanup = v),
   };
   const boolFlags = {
+    "--help": () => (args.help = true),
+    "-h": () => (args.help = true),
     "--no-cooldown": () => (args.noCooldown = true),
     "--skip-hooks": () => (args.skipHooks = true),
     "--dry-run": () => (args.dryRun = true),
@@ -262,6 +264,8 @@ function parseArgs(argv) {
     "--doctor": () => (args.doctor = true),
     "--no-auto-trust": () => (args.noAutoTrust = true),
     "--trust": () => (args.trust = true),
+    "--no-default-ignore": () => (args.noDefaultIgnore = true),
+    "--scope-warn": () => (args.scopeWarn = true),
     "--allow-dirty-base": () => (args.allowDirtyBase = true),
     "--force": () => (args.force = true),
   };
@@ -562,7 +566,7 @@ function buildPrompt(specPath, maxTurns, candidate) {
         ? `${candidate.cli}:${candidate.logicalModel}->${candidate.model}`
         : `${candidate.cli}:${candidate.model}`;
   }
-  return `严格按照任务书 ${specPath} 执行开发与验收。铁律: 1. 严禁修改只读参考文件与越界文件; 2. 严禁执行 git commit 或 git push; 3. 累计编译或测试失败达 3 次立即停手输出堆栈; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）; 5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`;
+  return `严格按照任务书 ${specPath} 执行开发与验收（优先自行并发读取目标与只读参考源码理清实现细节，同文件多处改动合并写入）。铁律: 1. 严禁修改只读参考文件与越界文件，发现只读契约缺失或类型冲突立即停手; 2. 严禁执行 git commit 或 git push; 3. 累计编译或测试失败达 3 次立即停手输出堆栈，严禁篡改或删除测试断言; 4. 距离 maxTurns (${maxTurns}) 仅剩 5 轮未通过时，立刻停止修复并将进度写入对应 handoff.md（含使用模型型号 ${modelTag}）; 5. 完成后必须运行 SPEC 中的验收命令，在最终报告中明确注明使用的模型型号 (${modelTag})，并原样贴出完整终端输出与退出码，回复保持精简。`;
 }
 
 function buildAdapterCommand(candidate, adapter, vars, opts, profile) {
@@ -741,6 +745,44 @@ const DEFAULT_IGNORED_BUILD_PATHS = [
   ".pytest_cache/**",
   "compile_commands.json",
 ];
+
+const DEFAULT_IGNORED_CLI_META_PATHS = [
+  ".codeartsdoer/**",
+  ".security/**",
+  ".pytest_tmp/**",
+  ".claude/**",
+  ".qoder/**",
+  ".codebuddy/**",
+];
+
+const DEFAULT_IGNORED_PATHS = [
+  ...DEFAULT_IGNORED_BUILD_PATHS,
+  ...DEFAULT_IGNORED_CLI_META_PATHS,
+];
+
+function resolveEffectiveIgnorePaths(cfg, opts) {
+  const safeCfg = isPlainObject(cfg) ? cfg : {};
+  const safeOpts = opts || {};
+  const parts = [];
+  if (!safeOpts.noDefaultIgnore) {
+    parts.push(...DEFAULT_IGNORED_PATHS);
+  }
+  if (Array.isArray(safeCfg.ignorePaths)) {
+    parts.push(...safeCfg.ignorePaths);
+  }
+  if (Array.isArray(safeOpts.ignorePaths)) {
+    parts.push(...safeOpts.ignorePaths);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of parts) {
+    const norm = normalizeRelPath(raw);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
 
 function collectGitChangedFiles(cwd, ignorePaths = []) {
   const res = spawnSync("git", ["status", "--porcelain=v1", "-uall", "-z"], {
@@ -991,9 +1033,7 @@ function printLanes(cfg, loadedFrom) {
   }
   console.log("\nAvailable Lanes:");
   for (const [name, lane] of Object.entries(lanes)) {
-    const chainCandidates = hasGlobalPriority
-      ? selectCandidates(lane, cfg, {}, {}).queue
-      : expandLaneCandidates(lane, cfg);
+    const chainCandidates = selectCandidates(lane, cfg, {}, {}).queue;
     const models = chainCandidates
       .map((c) => {
         const tag =
@@ -1065,6 +1105,68 @@ function runTrustCommand(cfg, workDir, opts = {}) {
   return 0;
 }
 
+function printHelp(lanes = {}) {
+  const laneNames = Object.keys(lanes || {});
+  const lines = [
+    "multi-cli-agent-router (dispatch.js)",
+    "",
+    "用法:",
+    "  node scripts/dispatch.js --lane <泳道> --spec <SPEC路径> [选项]",
+    "  node scripts/dispatch.js --batch <manifest.json> [--dry-run] [--allow-dirty-base]",
+    "",
+    "核心派单选项:",
+    "  --lane <name>            目标泳道（必填，见 --list-lanes）",
+    "  --spec <path>            任务书路径（必填，建议 40–80 行 / ≤ 4 KB）",
+    "  --dir <path>             执行目录（默认当前目录，并发请用 git worktree）",
+    "  --profile <name>         配额池策略（如 quality / budget / drain-*）",
+    "  --preset <path>          导入模型定位包（可重复叠加）",
+    "  --config <path>          额外配置文件路径",
+    "",
+    "路由与调优选项:",
+    "  --cli <name>             限定单个 CLI 适配器",
+    "  --cli-priority <a,b,c>   覆盖平台尝试优先顺序",
+    "  --exclude-cli <a,b>      临时排除指定 CLI（逗号分隔，可重复）",
+    "  --exclude-model <m1,m2>  临时排除指定模型（逻辑名或 cli:model）",
+    "  --effort <level>         覆盖思考深度 (low|medium|high|xhigh|max)",
+    "  --context <size>         覆盖上下文窗口 (200k|400k|1m)",
+    "  --turns <n>              覆盖最大步数 maxTurns",
+    "  --attach <file>          附带截图/录屏/文件（可重复）",
+    "  --no-cooldown            忽略冷却记录（仍会写入新冷却）",
+    "  --skip-hooks             跳过配置中的 preDispatch / postVerify hooks",
+    "  --no-auto-trust          跳过自动目录信任写入",
+    "  --dry-run                干跑预览回退链与完整命令，不实际执行",
+    "",
+    "范围审计与验证选项:",
+    "  --writable-paths <globs> 独占可写路径（逗号分隔，默认自动忽略构建产物与 CLI 元数据）",
+    "  --ignore-paths <globs>   追加审计忽略路径（与默认忽略集及 cfg.ignorePaths 合并）",
+    "  --no-default-ignore      关闭内置默认忽略集（仅用 cfg.ignorePaths 与 --ignore-paths）",
+    "  --scope-warn             越界仅告警不中断（适合非 worktree 共享工作区）",
+    "  --post-verify <cmd>      本地验收命令（可重复，失败返回 24）",
+    "",
+    "自省与维护选项:",
+    "  --list-lanes             查看已加载配置层、Commander Hints、策略与泳道回退链",
+    "  --doctor                 检查配置层与各 CLI 可执行文件状态",
+    "  --trust                  为当前 --dir 批量写入目录信任",
+    "  --help, -h               打印本帮助并退出 (exit 0)",
+    "",
+    "多波次 DAG 并发编排:",
+    "  --batch <manifest>              按 DAG 启动多波次 worktree 并发任务",
+    "  --batch-status <runId>          查看批次任务表、退出码、日志与 worktree 路径",
+    "  --batch-check-conflicts <runId> 检查跨任务文件重叠与模拟合并冲突",
+    "  --batch-resume <runId>          断点续跑（保留已通过任务）",
+    "  --batch-cleanup <runId>         清理 worktree 与任务分支（加 --force 强制清理脏树）",
+    "  --allow-dirty-base              允许主工作区含未提交改动时启动批次",
+    "",
+    "退出码:",
+    "  0=成功  1=参数/执行失败  23=preDispatch失败  24=postVerify失败",
+    "  25=DAG/路径冲突预检失败  26=SCOPE_VIOLATION越界  27=DEP_CONFLICT快照冲突  130=中断",
+  ];
+  if (laneNames.length > 0) {
+    lines.push("", `当前可用泳道: ${laneNames.join(", ")}`);
+  }
+  console.log(lines.join("\n"));
+}
+
 function main() {
   let opts;
   try {
@@ -1074,6 +1176,17 @@ function main() {
     process.exit(1);
   }
   const workDir = path.resolve(opts.dir || process.cwd());
+  if (opts.help) {
+    let lanes = {};
+    try {
+      const loaded = loadMergedConfig(workDir, opts.configPath, {
+        presetPath: opts.presets,
+      });
+      lanes = (loaded.cfg && loaded.cfg.lanes) || {};
+    } catch {}
+    printHelp(lanes);
+    process.exit(0);
+  }
   const { cfg, loadedFrom } = loadMergedConfig(workDir, opts.configPath, {
     presetPath: opts.presets,
   });
@@ -1185,7 +1298,7 @@ function main() {
   const primaryModel = `${queue[0].cli}:${queue[0].model}`;
   const attempts = [];
   const writablePaths = Array.isArray(opts.writablePaths) ? opts.writablePaths : [];
-  const ignorePaths = Array.isArray(opts.ignorePaths) ? opts.ignorePaths : [];
+  const ignorePaths = resolveEffectiveIgnorePaths(cfg, opts);
 
   for (let i = 0; i < queue.length; i++) {
     const candidate = queue[i];
@@ -1257,44 +1370,59 @@ function main() {
     const noFilesModified = beforeDirty !== null && beforeDirty === afterDirty;
 
     if (res.status === 0 && !pseudoSuccess) {
+      let scopeWarnings = [];
       if (writablePaths.length > 0) {
         const scopeRes = auditWritableScope(workDir, writablePaths, {
           ignorePaths,
           beforeStates,
         });
         if (!scopeRes.ok) {
-          console.error(
-            `[Dispatch Scope Violation] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}`
+          const inScopeFiles = scopeRes.auditedFiles.filter((rel) =>
+            matchesAnyPattern(rel, writablePaths)
           );
-          attempts.push({
-            cli: candidate.cli,
-            logicalModel,
-            model: candidate.model,
-            status: 26,
-            durationSec,
-            cooldownKey: null,
-            scopeViolation: true,
-            violations: scopeRes.violations,
-          });
-          appendMetric(metricsFile, {
-            ts: new Date().toISOString(),
-            lane: opts.lane,
-            profile: profileName,
-            primary: primaryModel,
-            executedBy: key,
-            effort,
-            context,
-            fallbackCount: i,
-            durationSec,
-            status: 26,
-            scopeViolation: true,
-            violations: scopeRes.violations,
-            attempts,
-          });
-          console.error(
-            `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}`
-          );
-          process.exit(26);
+          const inScopeNote =
+            inScopeFiles.length > 0
+              ? ` | 目标内已改(${inScopeFiles.length}): ${inScopeFiles.join(", ")}`
+              : "";
+          if (opts.scopeWarn) {
+            scopeWarnings = scopeRes.violations.slice();
+            console.error(
+              `[Dispatch Scope Warning] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}${inScopeNote}（已开启 --scope-warn，仅告警不中断）`
+            );
+          } else {
+            console.error(
+              `[Dispatch Scope Violation] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}${inScopeNote}`
+            );
+            attempts.push({
+              cli: candidate.cli,
+              logicalModel,
+              model: candidate.model,
+              status: 26,
+              durationSec,
+              cooldownKey: null,
+              scopeViolation: true,
+              violations: scopeRes.violations,
+            });
+            appendMetric(metricsFile, {
+              ts: new Date().toISOString(),
+              lane: opts.lane,
+              profile: profileName,
+              primary: primaryModel,
+              executedBy: key,
+              effort,
+              context,
+              fallbackCount: i,
+              durationSec,
+              status: 26,
+              scopeViolation: true,
+              violations: scopeRes.violations,
+              attempts,
+            });
+            console.error(
+              `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}`
+            );
+            process.exit(26);
+          }
         }
       }
       let verifyOk = true;
@@ -1317,6 +1445,7 @@ function main() {
         status: verifyOk ? 0 : 24,
         durationSec,
         cooldownKey: null,
+        ...(scopeWarnings.length > 0 ? { scopeWarnings } : {}),
       });
       appendMetric(metricsFile, {
         ts: new Date().toISOString(),
@@ -1330,14 +1459,17 @@ function main() {
         durationSec,
         status: verifyOk ? 0 : 24,
         verifyFailed: !verifyOk,
+        ...(scopeWarnings.length > 0 ? { scopeWarnings } : {}),
         attempts,
       });
       if (!verifyOk) {
         console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}`);
         process.exit(24);
       }
+      const warnSuffix =
+        scopeWarnings.length > 0 ? ` | ScopeWarn=${scopeWarnings.join(",")}` : "";
       console.error(
-        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s`
+        `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s${warnSuffix}`
       );
       process.exit(0);
     }
@@ -1418,6 +1550,8 @@ module.exports = {
   loadConfigFileWithExtends,
   loadMergedConfig,
   printLanes,
+  printHelp,
+  checkBinExists,
   resolveAdapterModel,
   resolveEffectivePlatformPriority,
   expandLaneCandidates,
@@ -1441,6 +1575,9 @@ module.exports = {
   matchesPathPattern,
   matchesAnyPattern,
   DEFAULT_IGNORED_BUILD_PATHS,
+  DEFAULT_IGNORED_CLI_META_PATHS,
+  DEFAULT_IGNORED_PATHS,
+  resolveEffectiveIgnorePaths,
   collectGitChangedFiles,
   snapshotChangedFileStates,
   auditWritableScope,
