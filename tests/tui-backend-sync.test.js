@@ -393,8 +393,10 @@ test("default preset adapter flags match the selected CLI capabilities", () => {
   assert.equal(ADAPTER_PRESETS.qoder.attachFlag, "--attachment");
   assert.equal(
     ADAPTER_PRESETS.qoder.quotaErrorRegex,
-    "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)"
+    "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota exceeded|insufficient[ _-]?(?:balance|credit|credits|quota)|unauthorized|(?<!//[ ]*)rate[_ -]?limit(?:ed)?\\b|(?:http|status|code|error)[\\s:=/]*4(?:01|03|29)\\b)"
   );
+  assert.equal(ADAPTER_PRESETS.qoder.quotaErrorRegex, preset.adapters.qoder.quotaErrorRegex);
+  assert.equal(ADAPTER_PRESETS.qodercn.quotaErrorRegex, preset.adapters.qoder.quotaErrorRegex);
   assert.equal(ADAPTER_PRESETS.qodercn.key, "qodercn");
   assert.equal(ADAPTER_PRESETS.qodercn.label, "Qoder (CN)");
   assert.equal(ADAPTER_PRESETS.qodercn.bin, "qodercn");
@@ -852,4 +854,38 @@ test("T24 Tab3 o opens offload-policy form, validates, persists and matches back
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("T27 qoder/qodercn quota regexes are narrowed, synced, and ignore source false positives", () => {
+  const preset = JSON.parse(fs.readFileSync(presetDefaultPath, "utf8"));
+  const qoderRe = new RegExp(ADAPTER_PRESETS.qoder.quotaErrorRegex, "i");
+  const qoderCnRe = new RegExp(ADAPTER_PRESETS.qodercn.quotaErrorRegex, "i");
+  assert.equal(ADAPTER_PRESETS.qoder.quotaErrorRegex, ADAPTER_PRESETS.qodercn.quotaErrorRegex);
+  assert.equal(ADAPTER_PRESETS.qoder.quotaErrorRegex, preset.adapters.qoder.quotaErrorRegex);
+  assert.equal(ADAPTER_PRESETS.qodercn.quotaErrorRegex, preset.adapters.qodercn.quotaErrorRegex);
+
+  for (const re of [qoderRe, qoderCnRe]) {
+    for (const text of ["// Rate-limited", "package.xml", "src/main.cpp:403", "License credit"]) {
+      assert.equal(re.test(text), false, `regex=${re} unexpected match: ${text}`);
+    }
+    for (const text of [
+      "quota exceeded",
+      "insufficient_quota",
+      "HTTP 429",
+      "status: 403",
+      "Rate-limited",
+      "unauthorized",
+      "Not logged in",
+    ]) {
+      assert.equal(re.test(text), true, `regex=${re} should match: ${text}`);
+    }
+  }
+
+  const lanes = preset.lanes;
+  assert.equal(lanes.scout.timeoutMinutes, 4);
+  assert.equal(lanes.scout.idleTimeoutSec, 90);
+  assert.equal(lanes.main.timeoutMinutes, 10);
+  assert.equal(lanes.main.idleTimeoutSec, 120);
+  assert.equal(lanes.apex.timeoutMinutes, 20);
+  assert.equal(lanes.apex.idleTimeoutSec, 180);
 });

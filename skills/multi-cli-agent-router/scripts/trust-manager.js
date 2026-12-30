@@ -20,7 +20,7 @@ const BUILTIN_IDS = new Set([
   "codex",
 ]);
 const SUPPORTED_FORMATS = ["json-array", "json-map", "json-nested-bool", "json-project-record"];
-const PATH_STYLES = ["native", "posix", "posix-upper-drive", "native-lower-win32"];
+const PATH_STYLES = ["native", "posix", "posix-upper-drive", "native-lower-win32", "native-upper-drive"];
 
 function errorMessage(err) {
   return err && err.message ? err.message : String(err);
@@ -164,6 +164,10 @@ function normalizeTrustPath(dirPath, style = "native") {
     if (/^[a-z]:/.test(s)) s = s[0].toUpperCase() + s.slice(1);
     return s;
   }
+  if (style === "native-upper-drive") {
+    if (/^[a-z]:[\\/]/.test(resolved)) return resolved[0].toUpperCase() + resolved.slice(1);
+    return resolved;
+  }
   if (style === "native-lower-win32") {
     return /^[A-Za-z]:[\\/]/.test(resolved) || process.platform === "win32"
       ? resolved.toLowerCase()
@@ -265,12 +269,20 @@ function emptyInspect() {
 // driver factories
 // ---------------------------------------------------------------------------
 
-function createJsonArrayDriver({ id, label, configPath, keyPath, pathStyle }) {
+function createJsonArrayDriver({ id, label, configPath, keyPath, pathStyle, strictDriveCase = false }) {
+  const hasStrictDriveCaseMismatch = (item, targetDir) => {
+    if (!strictDriveCase || typeof item !== "string") return false;
+    if (!pathsEqual(item, targetDir)) return false;
+    const formatted = normalizeTrustPath(targetDir, pathStyle);
+    if (/^[A-Z]:/.test(formatted) && /^[a-z]:/.test(item)) return true;
+    return false;
+  };
   const driver = {
     id,
     label,
     format: "json-array",
     pathStyle,
+    strictDriveCase,
     keyPath,
     configPath,
     inspect(filePath, targetDir) {
@@ -284,13 +296,21 @@ function createJsonArrayDriver({ id, label, configPath, keyPath, pathStyle }) {
       let exact = false;
       let inheritedFrom = null;
       let inheritedLen = -1;
+      const formattedTarget = normalizeTrustPath(targetDir, pathStyle);
       for (const item of arr) {
         if (typeof item !== "string") continue;
         if (pathsEqual(item, targetDir)) {
+          if (strictDriveCase) {
+            if (hasStrictDriveCaseMismatch(item, targetDir)) continue;
+            if (/^[A-Z]:/.test(formattedTarget) && item[0] !== formattedTarget[0]) continue;
+          }
           exact = true;
           continue;
         }
         if (isAncestorDir(item, targetDir)) {
+          if (strictDriveCase && /^[A-Z]:/.test(formattedTarget) && item[0] !== formattedTarget[0]) {
+            continue;
+          }
           const len = toComparePath(item).length;
           if (len > inheritedLen) {
             inheritedLen = len;
@@ -314,8 +334,24 @@ function createJsonArrayDriver({ id, label, configPath, keyPath, pathStyle }) {
       const parent = ensureByPath(data, parentPath);
       if (!Array.isArray(parent[leaf])) parent[leaf] = [];
       const formatted = normalizeTrustPath(targetDir, pathStyle);
-      if (!parent[leaf].some((item) => typeof item === "string" && pathsEqual(item, targetDir))) {
-        parent[leaf].push(formatted);
+      const arr = parent[leaf];
+      const matchingIdx = [];
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (typeof item === "string" && pathsEqual(item, targetDir)) matchingIdx.push(i);
+      }
+      if (matchingIdx.length === 0) {
+        arr.push(formatted);
+      } else if (strictDriveCase) {
+        const exactIdx = matchingIdx.find((i) => arr[i] === formatted);
+        if (exactIdx === undefined) {
+          arr[matchingIdx[0]] = formatted;
+        }
+        for (let k = matchingIdx.length - 1; k >= 0; k--) {
+          const idx = matchingIdx[k];
+          const keepIdx = exactIdx !== undefined ? exactIdx : matchingIdx[0];
+          if (idx !== keepIdx) arr.splice(idx, 1);
+        }
       }
       writeJsonAtomic(filePath, data);
     },
@@ -844,7 +880,8 @@ const codeartsDriver = createJsonArrayDriver({
   label: "CodeArts",
   configPath: builtinConfigPath(".codeartsdoer", "cli-data", "settings.json"),
   keyPath: ["security", "trustedFolders"],
-  pathStyle: "native",
+  pathStyle: "native-upper-drive",
+  strictDriveCase: true,
 });
 
 const codebuddyDriver = createJsonArrayDriver({
@@ -920,6 +957,9 @@ function isValidCustomTrust(trust) {
   if (trust.pathStyle !== undefined && !PATH_STYLES.includes(trust.pathStyle)) {
     return false;
   }
+  if (trust.strictDriveCase !== undefined && typeof trust.strictDriveCase !== "boolean") {
+    return false;
+  }
   if (trust.boolKey !== undefined && typeof trust.boolKey !== "string") return false;
   if (trust.value !== undefined && typeof trust.value !== "string") return false;
   if (trust.version !== undefined && !Number.isInteger(trust.version)) return false;
@@ -953,6 +993,7 @@ function createCustomDriver(cliId, adapter, homeDir) {
       configPath,
       keyPath,
       pathStyle,
+      strictDriveCase: trust.strictDriveCase === true,
     });
   }
   if (trust.format === "json-map") {

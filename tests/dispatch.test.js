@@ -13,6 +13,7 @@ const {
   loadConfigFileWithExtends,
   loadMergedConfig,
   printLanes,
+  printHelp,
   resolveAdapterModel,
   resolveEffectivePlatformPriority,
   expandLaneCandidates,
@@ -42,6 +43,10 @@ const {
   collectGitChangedFiles,
   snapshotChangedFileStates,
   auditWritableScope,
+  registerWorkspaceSession,
+  unregisterWorkspaceSession,
+  getSiblingActiveWritablePaths,
+  writablePatternsOverlap,
 } = require("../skills/multi-cli-agent-router/scripts/dispatch.js");
 
 const frameworkCfg = JSON.parse(
@@ -2734,4 +2739,394 @@ test("T23 E2E CLI: --prompt without --spec streams speed summary/metrics and mis
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// T27: fault isolation, prompt-cache protection, shared workspace lock
+// ---------------------------------------------------------------------------
+
+function waitChildSpawn(child) {
+  return new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+}
+
+test("T27 writablePatternsOverlap detects exact, ancestor, descendant and glob overlaps", () => {
+  assert.equal(writablePatternsOverlap(["src/pkg_a"], ["src/pkg_a"]), true);
+  assert.equal(writablePatternsOverlap(["src/pkg_a"], ["src/pkg_a/a.js"]), true);
+  assert.equal(writablePatternsOverlap(["src/pkg_a/**"], ["src/pkg_a"]), true);
+  assert.equal(writablePatternsOverlap(["src/**"], ["src/pkg_a/a.js"]), true);
+  assert.equal(writablePatternsOverlap(["src/**/*.js"], ["src/a.js"]), true);
+  assert.equal(writablePatternsOverlap(["src/pkg_a"], ["src/pkg_b"]), false);
+  assert.equal(writablePatternsOverlap(["src/**"], ["tests/**"]), false);
+  assert.equal(writablePatternsOverlap(["src/pkg_a/file.js"], ["src/pkg_a/other.js"]), false);
+  assert.equal(writablePatternsOverlap([], ["src"]), false);
+  assert.equal(writablePatternsOverlap(["src", "docs"], ["tests", "src/a"]), true);
+});
+
+test("T27 workspace sessions expose live siblings, prune dead PIDs and unregister cleanly", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t27-workspace-sessions-"));
+  const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+    stdio: "ignore",
+  });
+  try {
+    await waitChildSpawn(sleeper);
+    const sibId = registerWorkspaceSession(dir, ["src/pkg_a"], {
+      pid: sleeper.pid,
+      id: "t27-sib",
+    });
+    assert.equal(sibId, "t27-sib");
+    assert.deepEqual(getSiblingActiveWritablePaths(dir), ["src/pkg_a"]);
+
+    const ownId = registerWorkspaceSession(dir, ["src/pkg_b"]);
+    assert.deepEqual(getSiblingActiveWritablePaths(dir), ["src/pkg_a"]);
+    assert.deepEqual(
+      getSiblingActiveWritablePaths(dir, { includeSelf: true }).sort(),
+      ["src/pkg_a", "src/pkg_b"]
+    );
+
+    // Dead PID entries are pruned on read and never surface as active siblings.
+    registerWorkspaceSession(dir, ["src/dead"], { pid: 2147483646, id: "t27-dead" });
+    assert.deepEqual(getSiblingActiveWritablePaths(dir), ["src/pkg_a"]);
+    const resolvedDir = path.resolve(dir);
+    const hashKey =
+      process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(resolvedDir)
+        ? resolvedDir.toLowerCase()
+        : resolvedDir;
+    const sessionFilePath = path.join(
+      os.tmpdir(),
+      "agent-router-active",
+      `${require("node:crypto").createHash("sha1").update(hashKey).digest("hex")}.json`
+    );
+    const stored = JSON.parse(fs.readFileSync(sessionFilePath, "utf8"));
+    assert.equal(stored.some((s) => s.id === "t27-dead"), false);
+    if (process.platform === "win32" && /^[A-Za-z]:/.test(resolvedDir)) {
+      const toggledDrive =
+        (resolvedDir[0] === resolvedDir[0].toLowerCase()
+          ? resolvedDir[0].toUpperCase()
+          : resolvedDir[0].toLowerCase()) + resolvedDir.slice(1);
+      assert.deepEqual(getSiblingActiveWritablePaths(toggledDrive), ["src/pkg_a"]);
+    }
+
+    unregisterWorkspaceSession(dir, ownId);
+    unregisterWorkspaceSession(dir, sibId);
+    assert.deepEqual(getSiblingActiveWritablePaths(dir, { includeSelf: true }), []);
+    assert.equal(fs.existsSync(sessionFilePath), false);
+  } finally {
+    try {
+      sleeper.kill();
+    } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T27 auditWritableScope merges sibling writable paths and emits a scope hint when in-scope files changed", () => {
+  const { root, repo } = initT18E2ERepo();
+  try {
+    fs.mkdirSync(path.join(repo, "src", "pkg_a"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "src", "pkg_b"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src", "pkg_a", "a.py"), "a\n", "utf8");
+    fs.writeFileSync(path.join(repo, "src", "pkg_b", "b.py"), "b\n", "utf8");
+
+    // Sibling's writable paths (observed at start or end) are merged into ignorePaths.
+    const ignored = auditWritableScope(repo, ["src/pkg_a"], {
+      ignorePaths: [],
+      siblingWritablePaths: ["src/pkg_b/**"],
+    });
+    assert.equal(ignored.ok, true, JSON.stringify(ignored));
+    assert.ok(ignored.ignoredFiles.includes("src/pkg_b/b.py"));
+    assert.ok(ignored.auditedFiles.includes("src/pkg_a/a.py"));
+    assert.equal(ignored.violations.length, 0);
+
+    // True out-of-scope change together with in-scope edits gets extra hint fields.
+    fs.mkdirSync(path.join(repo, "notes"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "notes", "n.txt"), "n\n", "utf8");
+    const violation = auditWritableScope(repo, ["src/pkg_a"], { ignorePaths: [] });
+    assert.equal(violation.ok, false);
+    assert.deepEqual(violation.violations, ["notes/n.txt", "src/pkg_b/b.py"]);
+    assert.deepEqual(violation.inScopeFiles, ["src/pkg_a/a.py"]);
+    assert.match(violation.hint, /--scope-warn/);
+    assert.match(violation.hint, /同仓库|git worktree/);
+
+    // Pure out-of-scope change without in-scope edits has no hint.
+    fs.rmSync(path.join(repo, "src", "pkg_a", "a.py"));
+    fs.rmSync(path.join(repo, "src", "pkg_b", "b.py"));
+    const pureViolation = auditWritableScope(repo, ["src/pkg_a"], { ignorePaths: [] });
+    assert.equal(pureViolation.ok, false);
+    assert.equal(pureViolation.hint, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 E2E CLI: overlapping active sibling blocks writable task with exit 25 unless --scope-warn", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  const siblingId = "t27-holder";
+  try {
+    const script = makeT18FakeCli(aux, "fake-conflict", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+    ]);
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    registerWorkspaceSession(repo, ["src/pkg_a/**"], { pid: process.pid, id: siblingId });
+    try {
+      const resultFile = path.join(aux, "conflict-result.json");
+      const blocked = runT18Dispatch(repo, aux, cfg, [
+        "--writable-paths",
+        "src/pkg_a",
+        "--result-file",
+        resultFile,
+      ]);
+      assert.equal(blocked.status, 25, `stderr=${blocked.stderr}`);
+      assert.match(blocked.stderr, /\[Dispatch Conflict\]/);
+      assert.equal(fs.existsSync(path.join(repo, "src", "pkg_a", "ok.py")), false);
+      const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+      assert.equal(result.exitCode, 25);
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, "concurrent_scope_conflict");
+
+      // --scope-warn allows parallel execution and the dispatch session is unregistered in finally.
+      const allowed = runT18Dispatch(repo, aux, cfg, [
+        "--writable-paths",
+        "src/pkg_a",
+        "--scope-warn",
+      ]);
+      assert.equal(allowed.status, 0, `stderr=${allowed.stderr}`);
+      assert.match(allowed.stderr, /\[Dispatch Summary\] SUCCESS/);
+      assert.ok(fs.existsSync(path.join(repo, "src", "pkg_a", "ok.py")));
+      assert.deepEqual(getSiblingActiveWritablePaths(repo, { includeSelf: true }), ["src/pkg_a/**"]);
+    } finally {
+      unregisterWorkspaceSession(repo, siblingId);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 E2E CLI: zero-overlap sibling writes are ignored by scope audit without exit 26", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  const siblingId = "t27-zero-overlap";
+  try {
+    const script = makeT18FakeCli(aux, "fake-concurrent", [
+      { file: "src/pkg_a/ok.py", content: "mine\n" },
+      { file: "src/pkg_b/sibling.py", content: "sibling\n" },
+    ]);
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    registerWorkspaceSession(repo, ["src/pkg_b/**"], { pid: process.pid, id: siblingId });
+    try {
+      const res = runT18Dispatch(repo, aux, cfg, ["--writable-paths", "src/pkg_a"]);
+      assert.equal(res.status, 0, `stderr=${res.stderr}`);
+      assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+      assert.ok(fs.existsSync(path.join(repo, "src", "pkg_b", "sibling.py")));
+    } finally {
+      unregisterWorkspaceSession(repo, siblingId);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 E2E CLI: in-scope plus out-of-scope edits append --scope-warn hint line", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const script = makeT18FakeCli(aux, "fake-both", [
+      { file: "src/pkg_a/ok.py", content: "ok\n" },
+      { file: "notes/bad.txt", content: "bad\n" },
+    ]);
+    const cfg = writeT18Config(aux, [{ cli: "fake1", model: "m1", scriptPath: script }]);
+    const res = runT18Dispatch(repo, aux, cfg, ["--writable-paths", "src/pkg_a"]);
+    assert.equal(res.status, 26, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Scope Violation\]/);
+    assert.match(res.stderr, /--scope-warn/);
+    assert.match(res.stderr, /同仓库|git worktree/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 E2E CLI: platform cooldown written in run skips same-platform remaining candidates", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const markerPath = path.join(aux, "fake1-runs.txt");
+    const authScript = path.join(aux, "fake-auth.js");
+    fs.writeFileSync(
+      authScript,
+      [
+        '"use strict";',
+        'const fs = require("node:fs");',
+        `fs.appendFileSync(${JSON.stringify(markerPath)}, "run\\n");`,
+        'console.error("unauthorized");',
+        "process.exit(1);",
+      ].join("\n"),
+      "utf8"
+    );
+    const okScript = makeT18FakeCli(aux, "fake-other-platform", [
+      { file: "src/other.txt", content: "ok\n" },
+    ]);
+    const makeAdapter = (scriptPath, modelNames) => ({
+      bin: process.execPath,
+      baseArgs: [scriptPath],
+      effortFlag: "",
+      contextFlag: "",
+      attachFlag: "",
+      positionalPrompt: false,
+      models: Object.fromEntries(
+        modelNames.map((m) => [m, { tier: "low", reasoningEffort: "low", contextWindow: "200k" }])
+      ),
+    });
+    const cfg = path.join(aux, "router-platform-skip.json");
+    fs.writeFileSync(
+      cfg,
+      JSON.stringify(
+        {
+          adapters: {
+            fake1: makeAdapter(authScript, ["m1", "m2"]),
+            fake2: makeAdapter(okScript, ["m3"]),
+          },
+          lanes: {
+            main: {
+              maxTurns: 10,
+              candidates: [
+                { cli: "fake1", model: "m1" },
+                { cli: "fake1", model: "m2" },
+                { cli: "fake2", model: "m3" },
+              ],
+            },
+          },
+          hooks: { preDispatch: [], postVerify: [] },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const resultFile = path.join(aux, "platform-skip-result.json");
+    const res = runT18Dispatch(repo, aux, cfg, ["--result-file", resultFile]);
+    assert.equal(res.status, 0, `stderr=${res.stderr}`);
+    assert.match(res.stderr, /\[Dispatch Fallback\]/);
+    assert.match(res.stderr, /\[Dispatch Skip\]/);
+    assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+    assert.equal(fs.readFileSync(markerPath, "utf8").trim().split(/\r?\n/).length, 1);
+    assert.ok(fs.existsSync(path.join(repo, "src", "other.txt")));
+    const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+    assert.equal(result.executedBy, "fake2:m3");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 E2E CLI: ESTALLED falls back only when no files modified and reports reason stalled", () => {
+  // Case 1: no files modified -> fallback to next candidate after [Dispatch Stall].
+  {
+    const { root, repo, aux } = initT18E2ERepo();
+    try {
+      const stallScript = path.join(aux, "fake-stall.js");
+      fs.writeFileSync(stallScript, "setInterval(() => {}, 1000);\n", "utf8");
+      const second = makeT18FakeCli(aux, "fake-after-stall", [
+        { file: "src/second-ran.txt", content: "ran\n" },
+      ]);
+      const cfg = writeT18Config(aux, [
+        { cli: "fake1", model: "m1", scriptPath: stallScript },
+        { cli: "fake2", model: "m2", scriptPath: second },
+      ]);
+      const res = runT18Dispatch(repo, aux, cfg, ["--idle-timeout", "0.25"]);
+      assert.equal(res.status, 0, `stderr=${res.stderr}`);
+      assert.match(res.stderr, /\[Dispatch Stall\]/);
+      assert.match(res.stderr, /\[Dispatch Fallback\]/);
+      assert.match(res.stderr, /\[Dispatch Summary\] SUCCESS/);
+      assert.ok(fs.existsSync(path.join(repo, "src", "second-ran.txt")));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // Case 2: files modified before stall -> no fallback, terminal reason "stalled".
+  {
+    const { root, repo, aux } = initT18E2ERepo();
+    try {
+      const stallAfterWrite = path.join(aux, "fake-stall-write.js");
+      fs.writeFileSync(
+        stallAfterWrite,
+        [
+          '"use strict";',
+          'const fs = require("node:fs");',
+          'const path = require("node:path");',
+          'fs.mkdirSync(path.join(process.cwd(), "src"), { recursive: true });',
+          'fs.writeFileSync(path.join(process.cwd(), "src", "partial.txt"), "x\\n", "utf8");',
+          "setInterval(() => {}, 1000);",
+        ].join("\n"),
+        "utf8"
+      );
+      const second = makeT18FakeCli(aux, "fake-should-not-run", [
+        { file: "src/second-ran.txt", content: "ran\n" },
+      ]);
+      const cfg = writeT18Config(aux, [
+        { cli: "fake1", model: "m1", scriptPath: stallAfterWrite },
+        { cli: "fake2", model: "m2", scriptPath: second },
+      ]);
+      const resultFile = path.join(aux, "stall-result.json");
+      const res = runT18Dispatch(repo, aux, cfg, [
+        "--idle-timeout",
+        "0.8",
+        "--result-file",
+        resultFile,
+      ]);
+      assert.equal(res.status, 1, `stderr=${res.stderr}`);
+      assert.match(res.stderr, /\[Dispatch Stall\]/);
+      assert.equal(res.stderr.includes("[Dispatch Fallback]"), false);
+      assert.equal(fs.existsSync(path.join(repo, "src", "second-ran.txt")), false);
+      const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.reason, "stalled");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("T27 E2E CLI: fallback total budget stops further fallback and --max-fallback-sec 0 disables it", () => {
+  const { root, repo, aux } = initT18E2ERepo();
+  try {
+    const slowFailScript = path.join(aux, "fake-slow-fail.js");
+    fs.writeFileSync(
+      slowFailScript,
+      'setTimeout(() => { console.error("unauthorized"); process.exit(1); }, 250);\n',
+      "utf8"
+    );
+    const second = makeT18FakeCli(aux, "fake-budget-second", [
+      { file: "src/second-ran.txt", content: "ran\n" },
+    ]);
+    const cfg = writeT18Config(aux, [
+      { cli: "fake1", model: "m1", scriptPath: slowFailScript },
+      { cli: "fake2", model: "m2", scriptPath: second },
+    ]);
+    const resultFile = path.join(aux, "budget-result.json");
+    const budgeted = runT18Dispatch(repo, aux, cfg, [
+      "--max-fallback-sec",
+      "0.1",
+      "--result-file",
+      resultFile,
+    ]);
+    assert.equal(budgeted.status, 1, `stderr=${budgeted.stderr}`);
+    assert.match(budgeted.stderr, /\[Dispatch Budget\]/);
+    assert.equal(budgeted.stderr.includes("[Dispatch Fallback]"), false);
+    assert.equal(fs.existsSync(path.join(repo, "src", "second-ran.txt")), false);
+    const result = JSON.parse(fs.readFileSync(resultFile, "utf8"));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.reason, "fallback_budget_exceeded");
+    assert.equal(result.executedBy, "fake1:m1");
+
+    const disabled = runT18Dispatch(repo, aux, cfg, ["--max-fallback-sec", "0"]);
+    assert.equal(disabled.status, 0, `stderr=${disabled.stderr}`);
+    assert.match(disabled.stderr, /\[Dispatch Summary\] SUCCESS/);
+    assert.ok(fs.existsSync(path.join(repo, "src", "second-ran.txt")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T27 dispatch --help prints idle-timeout and max-fallback-sec flags", () => {
+  const help = captureLogs(() => printHelp({}));
+  assert.match(help, /--idle-timeout <sec>/);
+  assert.match(help, /--max-fallback-sec <sec>/);
 });

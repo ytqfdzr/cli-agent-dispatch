@@ -91,7 +91,7 @@ const ADAPTER_PRESETS = {
     positionalPrompt: false,
     streamOutputFormat: "stream-json",
     quotaErrorRegex:
-      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota exceeded|insufficient[ _-]?(?:balance|credit|credits|quota)|unauthorized|(?<!//[ ]*)rate[_ -]?limit(?:ed)?\\b|(?:http|status|code|error)[\\s:=/]*4(?:01|03|29)\\b)",
     sampleModel: "DeepSeek-Flash",
   },
   qodercn: {
@@ -119,7 +119,7 @@ const ADAPTER_PRESETS = {
     positionalPrompt: false,
     streamOutputFormat: "stream-json",
     quotaErrorRegex:
-      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+      "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota exceeded|insufficient[ _-]?(?:balance|credit|credits|quota)|unauthorized|(?<!//[ ]*)rate[_ -]?limit(?:ed)?\\b|(?:http|status|code|error)[\\s:=/]*4(?:01|03|29)\\b)",
     sampleModel: "DeepSeek-Flash",
     models: {
       "qwen3.8-flash": "Qwen3.8-Flash",

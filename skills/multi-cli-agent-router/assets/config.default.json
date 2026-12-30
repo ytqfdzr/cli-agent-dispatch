@@ -2,6 +2,8 @@
   "version": "2.0.0",
   "cooldownMinutes": 15,
   "timeoutMinutes": 30,
+  "idleTimeoutSec": 120,
+  "maxFallbackWaitSec": 360,
   "offloadLineThreshold": 500,
   "scoutReadLinesThreshold": 3000,
   "scoutReadFilesThreshold": 5,

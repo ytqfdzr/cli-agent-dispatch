@@ -1361,3 +1361,66 @@ test("T26 withFileLock reclaims dead PID lock but does not delete live PID lock"
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("T27 native-upper-drive normalizes drive letter and codearts strictDriveCase rewrites lowercase folder in place", () => {
+  assert.equal(
+    tm.normalizeTrustPath("d:\\school\\navigation", "native-upper-drive"),
+    "D:\\school\\navigation"
+  );
+  assert.equal(
+    tm.normalizeTrustPath("D:\\school\\navigation\\", "native-upper-drive"),
+    "D:\\school\\navigation"
+  );
+
+  const { root, homeDir } = setupDirs("trust-codearts-drivecase-");
+  try {
+    const targetDir = "d:\\school\\navigation";
+    const configPath = path.join(homeDir, ".codeartsdoer", "cli-data", "settings.json");
+    writeJson(configPath, {
+      security: { trustedFolders: [targetDir, "D:\\keep-me"] },
+      extraField: "keep",
+    });
+
+    let entries = tm.buildTrustEntries({}, targetDir, homeDir);
+    let entry = findEntry(entries, "codearts");
+    assert.equal(entry.exists, true);
+    assert.equal(entry.exactTrusted, false);
+    assert.equal(entry.trusted, false);
+
+    const applied = tm.applyTrustForCli(entry, targetDir, { homeDir });
+    assert.equal(applied.status, "OK");
+    const data = readJson(configPath);
+    assert.deepEqual(data.security.trustedFolders, ["D:\\school\\navigation", "D:\\keep-me"]);
+    assert.equal(data.extraField, "keep");
+
+    entries = tm.buildTrustEntries({}, targetDir, homeDir);
+    entry = findEntry(entries, "codearts");
+    assert.equal(entry.exactTrusted, true);
+    assert.equal(entry.trusted, true);
+    const before = fs.readFileSync(configPath, "utf8");
+    const skipped = tm.applyTrustForCli(entry, targetDir, { homeDir });
+    assert.equal(skipped.status, "SKIP");
+    assert.equal(fs.readFileSync(configPath, "utf8"), before);
+
+    // Duplicate lowercase entries collapse into a single uppercase canonical entry.
+    writeJson(configPath, {
+      security: {
+        trustedFolders: [targetDir, targetDir, "C:\\other"],
+      },
+    });
+    entries = tm.buildTrustEntries({}, targetDir, homeDir);
+    entry = findEntry(entries, "codearts");
+    assert.equal(entry.exactTrusted, false);
+    const deduped = tm.applyTrustForCli(entry, targetDir, { homeDir });
+    assert.equal(deduped.status, "OK");
+    const dedupedAfterApply = readJson(configPath);
+    assert.deepEqual(dedupedAfterApply.security.trustedFolders, [
+      "D:\\school\\navigation",
+      "C:\\other",
+    ]);
+    entries = tm.buildTrustEntries({}, targetDir, homeDir);
+    assert.equal(findEntry(entries, "codearts").exactTrusted, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

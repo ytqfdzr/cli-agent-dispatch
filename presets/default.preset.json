@@ -9,7 +9,8 @@
     "UI 布局、3D 渲染、动效与空间建模优先走 ui-visual（MiniMax-M4）；main(1214) 熔断时先用 heavy-alt（kimi-k3.2-flash high 首位）异构试探 1 轮（禁派 Metal 底层）；带 --attach 的截图/录屏快修走 flash-video，含音频全模态走 multimodal（Kimi 无原生音频，不替代 multimodal）",
     "S 级终极攻坚（复杂 Debug、极限算法/物理/性能优化、多视图工程图纸重建、大型代码迁移）与外部熔断收尾统一升级 apex（Codex GPT-6.3 Astra 顶配，codex 禁用时自动回退 kimi-k3.2-flash max → kimi-k3.1-pro）；Apple Metal 底层留给指挥层 Opus 5.5",
     "熔断与护栏：同一泳道连续 3 次失败后切异构泳道/平台试探 1 轮（可配合 --exclude-cli / --exclude-model）；派发 kimi-k3.2-flash 建议配合 --writable-paths 锁定目录边界防越界与输出膨胀，非 apex 泳道禁止开启 max 档；想优先某平台但保留模型顺位请用 defaultCliPriority / 泳道 cliPriority，仅在需要强行先耗尽某池时再设全局 cliPriority 或 --profile drain-*",
-    "SPEC 瘦身控费：单份任务书严控 40–80 行（≤ 4 KB），只写目标、路径边界、接口契约/锚点、必做清单与验收命令；严禁写中文伪代码、大段贴源码或重复抄写 dispatch.js 已注入的通用熔断与汇报铁律"
+    "SPEC 瘦身与粗粒度合单：单份任务书严控 40–80 行（≤ 4 KB），禁写中文伪代码、大段贴源码或复述 dispatch.js 已注入铁律；决定外派后尽量将同泳道、无冲突小包合并为单份 ≥ 300–400 行的粗粒度 SPEC，严禁在高上下文（>200k）下把 500–800 行拆成 3–4 个 100–200 行小单串行派发；无重叠多任务优先并行（--batch 或同轮跨 CLI 并发，共享工作区有内置活跃锁防互杀，期间主代理禁改同仓文件）",
+    "侦察分片与缓存保护：全仓只读排查按子系统切分成 ≤ 4–5 个包/单并发派 scout，并在 --prompt 约定 12 步内输出精简坐标报告防爆轮次；dispatch.js 已内置空闲早断（--idle-timeout 默认 120s，scout 90s）与回退总预算（--max-fallback-sec 默认 360s），将单次等待控制在 ~5 分钟内保护主对话 Prompt Cache"
   ],
   "disabledClis": [],
   "disabledModels": [],
@@ -279,7 +280,7 @@
       "attachFlag": "--attachment",
       "positionalPrompt": false,
       "streamOutputFormat": "stream-json",
-      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota exceeded|insufficient[ _-]?(?:balance|credit|credits|quota)|unauthorized|(?<!//[ ]*)rate[_ -]?limit(?:ed)?\\b|(?:http|status|code|error)[\\s:=/]*4(?:01|03|29)\\b)",
       "models": {
         "qwen3.8-flash": "Qwen3.8-Flash",
         "deepseek-flash-1214": "DeepSeek-Flash",
@@ -311,7 +312,7 @@
       "attachFlag": "--attachment",
       "positionalPrompt": false,
       "streamOutputFormat": "stream-json",
-      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
+      "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota exceeded|insufficient[ _-]?(?:balance|credit|credits|quota)|unauthorized|(?<!//[ ]*)rate[_ -]?limit(?:ed)?\\b|(?:http|status|code|error)[\\s:=/]*4(?:01|03|29)\\b)",
       "models": {
         "qwen3.8-flash": "Qwen3.8-Flash",
         "deepseek-flash-1214": "DeepSeek-Flash",
@@ -436,6 +437,8 @@
       "description": "零成本/低分侦察兵（Hy4.1 Flash 换代）：全库只读扫描、提取精确行号坐标、压缩万行编译日志、补注释/Lint/Mock（严禁承接复杂业务逻辑）",
       "readOnly": true,
       "maxTurns": 15,
+      "timeoutMinutes": 4,
+      "idleTimeoutSec": 90,
       "cliPriority": [
         "codebuddy",
         "codearts",
@@ -454,6 +457,8 @@
     "main": {
       "description": "85% 高频全能主力：常规功能、大模块开发、复杂交互应用、系统架构、单测与外部首选 Debug（1214 首跳，kimi-k3.2-flash high 次选；CA 1017 仅放行常规业务，禁派复杂 Debug 与硬数学）",
       "maxTurns": 25,
+      "timeoutMinutes": 10,
+      "idleTimeoutSec": 120,
       "cliPriority": [
         "codebuddy",
         "qoder",
@@ -475,6 +480,8 @@
     "algo-opt": {
       "description": "算法、数据处理、Rust 与轻量调优：1214 数学/优化 + kimi-k3.2-flash(high) 硬核算法推演 + 1017 Rust 与数据处理；深度优化触顶直接升 apex",
       "maxTurns": 30,
+      "timeoutMinutes": 12,
+      "idleTimeoutSec": 150,
       "cliPriority": [
         "codebuddy",
         "qoder",
@@ -495,6 +502,8 @@
     "ui-visual": {
       "description": "UI 布局、3D 渲染、动效与空间几何建模：MiniMax-M4 主力，Step-5 退居末位仅做短程 UI 微调；极难排版直接升 apex",
       "maxTurns": 30,
+      "timeoutMinutes": 12,
+      "idleTimeoutSec": 150,
       "cliPriority": [
         "qoder",
         "qodercn",
@@ -518,6 +527,8 @@
     "heavy-alt": {
       "description": "低成本异构破局与视频重型：kimi-k3.2-flash(high) 首位异构换脑子 1 轮试探与视频重型开发，MiniMax-M4 次选，Kimi-K3.1-Pro 冷备；禁派 Metal 底层任务，试探失败直接升 apex",
       "maxTurns": 30,
+      "timeoutMinutes": 12,
+      "idleTimeoutSec": 150,
       "cliPriority": [
         "qoder",
         "qodercn",
@@ -541,6 +552,8 @@
     "flash-video": {
       "description": "视觉/录屏快修与低分批量单测：kimi-k3.2-flash(low) 用于录屏/视觉排障，批量单测可用 qwen3.8-flash/glm-5.3-flash/minimax-m3.1-flash（可加 --exclude-model kimi-k3.2-flash）；携带 --attach 时自动筛选支持附件的 CodeArts(-f) 或 Qoder(--attachment)",
       "maxTurns": 20,
+      "timeoutMinutes": 6,
+      "idleTimeoutSec": 120,
       "cliPriority": [
         "codearts",
         "codebuddy",
@@ -567,6 +580,8 @@
     "multimodal": {
       "description": "常规低价音视频全模态特种兵：仅含音频输入解析转代码时异步调用（Kimi 无原生音频能力，不替代此泳道）；高难音视频工程直接升 apex",
       "maxTurns": 15,
+      "timeoutMinutes": 8,
+      "idleTimeoutSec": 120,
       "cliPriority": [
         "qoder",
         "qodercn",
@@ -582,6 +597,8 @@
     "apex": {
       "description": "S 级终极攻坚与熔断收尾：Codex GPT-6.3 Astra / GPT-6.2 Sol 顶配，codex 禁用或耗尽时自动回退 kimi-k3.2-flash(max) → kimi-k3.1-pro(high)；Apple Metal 底层仍留给 Opus 5.5",
       "maxTurns": 40,
+      "timeoutMinutes": 20,
+      "idleTimeoutSec": 180,
       "cliPriority": [
         "codex",
         "codebuddy",

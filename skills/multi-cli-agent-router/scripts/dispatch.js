@@ -26,6 +26,7 @@ const {
   UNKNOWN_OPTION_RE,
   isStructuredJsonSuccess,
   isStructuredJsonError,
+  extractErrorDiagnosticText,
   isPseudoSuccessError,
 } = require("./lib/errors.js");
 const {
@@ -302,6 +303,20 @@ function parseArgs(argv) {
         throw new Error(`参数 --turns 必须为正整数，收到: ${v}`);
       }
       args.turnsOverride = n;
+    },
+    "--idle-timeout": (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) {
+        throw new Error(`参数 --idle-timeout 必须为非负数字，收到: ${v}`);
+      }
+      args.idleTimeoutSec = n;
+    },
+    "--max-fallback-sec": (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) {
+        throw new Error(`参数 --max-fallback-sec 必须为非负数字，收到: ${v}`);
+      }
+      args.maxFallbackSec = n;
     },
     "--batch": (v) => (args.batch = v),
     "--batch-resume": (v) => (args.batchResume = v),
@@ -1363,6 +1378,7 @@ function runAdapterAsync(spawnSpec, execOpts) {
   const args = Array.isArray(spec.args) ? spec.args : [];
   const shell = spec.shell !== undefined ? Boolean(spec.shell) : Boolean(opts.shell);
   const timeoutMs = Number(opts.timeoutMs);
+  const idleTimeoutMs = Number(opts.idleTimeoutMs);
   const abortSignal = opts.signal && typeof opts.signal === "object" ? opts.signal : null;
 
   return new Promise((resolve) => {
@@ -1410,9 +1426,32 @@ function runAdapterAsync(spawnSpec, execOpts) {
     let settled = false;
     let spawnError = null;
     let timeoutError = null;
+    let stallError = null;
     let abortError = null;
     let bufferError = null;
     let timer = null;
+    let idleTimer = null;
+
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+    const armIdleTimer = () => {
+      clearIdleTimer();
+      if (settled) return;
+      if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
+      idleTimer = setTimeout(() => {
+        if (settled) return;
+        stallError = new Error(`Process stalled: no output for ${idleTimeoutMs}ms`);
+        stallError.code = "ESTALLED";
+        killChildProcessTree(child);
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, idleTimeoutMs);
+    };
 
     const onAbort = () => {
       if (settled) return;
@@ -1430,6 +1469,7 @@ function runAdapterAsync(spawnSpec, execOpts) {
         clearTimeout(timer);
         timer = null;
       }
+      clearIdleTimer();
       if (abortSignal && typeof abortSignal.removeEventListener === "function") {
         try {
           abortSignal.removeEventListener("abort", onAbort);
@@ -1441,9 +1481,9 @@ function runAdapterAsync(spawnSpec, execOpts) {
       if (settled) return;
       settled = true;
       cleanup();
-      const error = timeoutError || bufferError || abortError || spawnError || undefined;
+      const error = stallError || timeoutError || bufferError || abortError || spawnError || undefined;
       const status =
-        timeoutError || bufferError || abortError
+        stallError || timeoutError || bufferError || abortError
           ? null
           : typeof code === "number"
             ? code
@@ -1471,12 +1511,15 @@ function runAdapterAsync(spawnSpec, execOpts) {
         if (settled) return;
         timeoutError = new Error(`Process timed out after ${timeoutMs}ms`);
         timeoutError.code = "ETIMEDOUT";
+        clearIdleTimer();
         killChildProcessTree(child);
         try { child.kill("SIGKILL"); } catch {}
       }, timeoutMs);
     }
+    armIdleTimer();
 
     child.stdout.on("data", (chunk) => {
+      armIdleTimer();
       const text = chunk.toString("utf8");
       outBytes += chunk.length;
       if (outBytes + errBytes <= maxBuffer) stdout += text;
@@ -1491,6 +1534,7 @@ function runAdapterAsync(spawnSpec, execOpts) {
     });
 
     child.stderr.on("data", (chunk) => {
+      armIdleTimer();
       const text = chunk.toString("utf8");
       errBytes += chunk.length;
       if (outBytes + errBytes <= maxBuffer) stderr += text;
@@ -1766,8 +1810,249 @@ function snapshotChangedFileStates(cwd, ignorePaths = []) {
   return states;
 }
 
+function getWorkspaceSessionFilePath(workDir) {
+  const normalized = path.resolve(String(workDir || process.cwd()));
+  const key =
+    process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(normalized)
+      ? normalized.toLowerCase()
+      : normalized;
+  const hash = crypto.createHash("sha1").update(key).digest("hex");
+  return path.join(os.tmpdir(), "agent-router-active", `${hash}.json`);
+}
+
+const LOCAL_WORKSPACE_SESSION_IDS = new Set();
+
+function readWorkspaceSessionsRaw(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (Array.isArray(parsed)) return parsed;
+    if (isPlainObject(parsed) && Array.isArray(parsed.sessions)) return parsed.sessions;
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeWorkspaceSessions(rawSessions) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(rawSessions) ? rawSessions : []) {
+    if (!isPlainObject(item)) continue;
+    const pid = Number(item.pid);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (!trustManager.isProcessAlive(pid)) continue;
+    const id = typeof item.id === "string" && item.id ? item.id : `${pid}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const writablePaths = Array.isArray(item.writablePaths)
+      ? item.writablePaths.filter((p) => typeof p === "string" && p.trim()).map((p) => String(p).trim())
+      : [];
+    out.push({
+      id,
+      pid,
+      writablePaths,
+      startedAt: item.startedAt || null,
+    });
+  }
+  return out;
+}
+
+function updateWorkspaceSessions(workDir, mutator) {
+  const filePath = getWorkspaceSessionFilePath(workDir);
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  } catch {}
+  let result = [];
+  let dirty = false;
+  try {
+    trustManager.withFileLock(filePath, () => {
+      const raw = readWorkspaceSessionsRaw(filePath);
+      const live = normalizeWorkspaceSessions(raw);
+      if (live.length !== raw.length) dirty = true;
+      const next = mutator(live);
+      if (Array.isArray(next)) {
+        dirty = true;
+        result = next;
+      } else {
+        result = live;
+      }
+      if (dirty) {
+        if (result.length === 0) {
+          try {
+            fs.rmSync(filePath, { force: true });
+          } catch {}
+        } else {
+          writeJsonAtomic(filePath, result);
+        }
+      }
+    });
+  } catch {
+    result = [];
+  }
+  return result;
+}
+
+function registerWorkspaceSession(workDir, writablePaths, options = {}) {
+  let pathsArg = writablePaths;
+  let opts = isPlainObject(options) ? options : {};
+  if (isPlainObject(writablePaths) && !Array.isArray(writablePaths)) {
+    opts = writablePaths;
+    pathsArg = opts.writablePaths || opts.paths || [];
+  }
+  const patterns = Array.isArray(pathsArg)
+    ? pathsArg.filter((p) => typeof p === "string" && p.trim()).map((p) => String(p).trim())
+    : [];
+  const pid = Number.isInteger(Number(opts.pid)) && Number(opts.pid) > 0 ? Number(opts.pid) : process.pid;
+  const id =
+    typeof opts.sessionId === "string" && opts.sessionId
+      ? opts.sessionId
+      : typeof opts.id === "string" && opts.id
+        ? opts.id
+        : `${pid}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+  const record = {
+    id,
+    pid,
+    writablePaths: patterns,
+    startedAt: new Date().toISOString(),
+  };
+  updateWorkspaceSessions(workDir, (sessions) => {
+    const filtered = sessions.filter((s) => s.id !== id);
+    filtered.push(record);
+    return filtered;
+  });
+  if (pid === process.pid) LOCAL_WORKSPACE_SESSION_IDS.add(id);
+  return id;
+}
+
+function unregisterWorkspaceSession(workDir, sessionIdOrPid) {
+  let removed = 0;
+  const target =
+    isPlainObject(sessionIdOrPid)
+      ? sessionIdOrPid.sessionId || sessionIdOrPid.id
+      : sessionIdOrPid;
+  updateWorkspaceSessions(workDir, (sessions) => {
+    const next = sessions.filter((s) => {
+      let match = false;
+      if (target === undefined || target === null) {
+        match = s.pid === process.pid && LOCAL_WORKSPACE_SESSION_IDS.has(s.id);
+      } else if (typeof target === "string") {
+        match = s.id === target || String(s.pid) === target;
+      } else if (typeof target === "number") {
+        match = s.pid === target;
+      }
+      if (match) {
+        removed++;
+        if (s.pid === process.pid) LOCAL_WORKSPACE_SESSION_IDS.delete(s.id);
+      }
+      return !match;
+    });
+    return next;
+  });
+  return removed;
+}
+
+function getSiblingActiveWritablePaths(workDir, options) {
+  const opts = isPlainObject(options) ? options : {};
+  const explicitPid =
+    typeof options === "number"
+      ? options
+      : Number.isInteger(Number(opts.pid)) && Number(opts.pid) > 0
+        ? Number(opts.pid)
+        : null;
+  const explicitId =
+    typeof options === "string"
+      ? options
+      : typeof opts.sessionId === "string"
+        ? opts.sessionId
+        : typeof opts.id === "string"
+          ? opts.id
+          : null;
+  const includeSelf = opts.includeSelf === true;
+  const sessions = updateWorkspaceSessions(workDir, () => null);
+  const patterns = [];
+  const seen = new Set();
+  for (const session of sessions) {
+    if (explicitId && session.id === explicitId) continue;
+    if (explicitPid !== null && session.pid === explicitPid) continue;
+    if (!includeSelf) {
+      if (LOCAL_WORKSPACE_SESSION_IDS.has(session.id)) continue;
+      if (session.pid === process.pid && LOCAL_WORKSPACE_SESSION_IDS.size > 0) {
+        const hasLocal = sessions.some((s) => LOCAL_WORKSPACE_SESSION_IDS.has(s.id));
+        if (hasLocal && session.pid === process.pid) continue;
+      }
+    }
+    for (const p of session.writablePaths || []) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      patterns.push(p);
+    }
+  }
+  return patterns;
+}
+
+function patternBaseDir(pattern) {
+  const norm = normalizeRelPath(pattern);
+  if (!norm) return "";
+  const segs = norm.split("/");
+  const base = [];
+  for (const seg of segs) {
+    if (/[*?\[\]{}]/.test(seg)) break;
+    base.push(seg);
+  }
+  return base.join("/");
+}
+
+function writablePatternsOverlap(patternsA, patternsB) {
+  const listA = Array.isArray(patternsA) ? patternsA : [];
+  const listB = Array.isArray(patternsB) ? patternsB : [];
+  const normalizeList = (list) =>
+    list
+      .filter((p) => typeof p === "string")
+      .map((p) => normalizeRelPath(p))
+      .filter(Boolean);
+  const aList = normalizeList(listA);
+  const bList = normalizeList(listB);
+  for (const a of aList) {
+    for (const b of bList) {
+      if (a === b) return true;
+      const aHasWild = /[*?\[\]{}]/.test(a);
+      const bHasWild = /[*?\[\]{}]/.test(b);
+      if (!aHasWild && !bHasWild) {
+        if (a.startsWith(`${b}/`) || b.startsWith(`${a}/`)) return true;
+        continue;
+      }
+      if (!aHasWild && matchesPathPattern(a, b)) return true;
+      if (!bHasWild && matchesPathPattern(b, a)) return true;
+      const baseA = patternBaseDir(a);
+      const baseB = patternBaseDir(b);
+      if (baseA === baseB) return true;
+      if (baseA && baseB && (baseA.startsWith(`${baseB}/`) || baseB.startsWith(`${baseA}/`))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function auditWritableScope(cwd, writablePaths, opts = {}) {
-  const ignorePaths = Array.isArray(opts && opts.ignorePaths) ? opts.ignorePaths : [];
+  const baseIgnore = Array.isArray(opts && opts.ignorePaths) ? opts.ignorePaths : [];
+  const siblingAtStart =
+    opts && Array.isArray(opts.siblingWritablePaths) ? opts.siblingWritablePaths : [];
+  let siblingAtEnd = [];
+  try {
+    siblingAtEnd = getSiblingActiveWritablePaths(cwd);
+  } catch {}
+  const mergedIgnore = [];
+  const seenIgnore = new Set();
+  for (const raw of [...baseIgnore, ...siblingAtStart, ...siblingAtEnd]) {
+    if (typeof raw !== "string") continue;
+    const norm = normalizeRelPath(raw);
+    if (!norm || seenIgnore.has(norm)) continue;
+    seenIgnore.add(norm);
+    mergedIgnore.push(norm);
+  }
+  const ignorePaths = mergedIgnore;
   const beforeStates = opts && opts.beforeStates instanceof Map ? opts.beforeStates : null;
   if (!Array.isArray(writablePaths) || writablePaths.length === 0) {
     return { ok: true, auditedFiles: [], ignoredFiles: [], violations: [] };
@@ -1790,12 +2075,22 @@ function auditWritableScope(cwd, writablePaths, opts = {}) {
     });
   }
   const violations = auditedFiles.filter((rel) => !matchesAnyPattern(rel, writablePaths));
-  return {
+  const result = {
     ok: violations.length === 0,
     auditedFiles,
     ignoredFiles,
     violations,
   };
+  if (violations.length > 0) {
+    const inScopeFiles = auditedFiles.filter((rel) => matchesAnyPattern(rel, writablePaths));
+    if (inScopeFiles.length > 0) {
+      result.inScopeFiles = inScopeFiles;
+      result.hint =
+        `[Dispatch Scope Hint] 真越界且目标内文件已改动(${inScopeFiles.length})；` +
+        "如为共享工作区并行派单，请加 --scope-warn 降级为告警，并禁止同期在同仓库并行修改（建议改用独立 git worktree）。";
+    }
+  }
+  return result;
 }
 
 function getGitDirtySnapshot(cwd, ignorePaths = []) {
@@ -2012,6 +2307,8 @@ function printHelp(lanes = {}) {
     "  --turns <n>              覆盖最大步数 maxTurns",
     "  --attach <file>          附带截图/录屏/文件（可重复）",
     "  --no-cooldown            忽略冷却记录（仍会写入新冷却）",
+    "  --idle-timeout <sec>     空闲早断超时秒数（0 禁用，默认 120）",
+    "  --max-fallback-sec <sec> 回退总时长预算秒数（0 禁用，默认 360）",
     "  --skip-hooks             跳过配置中的 preDispatch / postVerify hooks",
     "  --no-auto-trust          跳过自动目录信任写入",
     "  --dry-run                干跑预览回退链与完整命令，不实际执行",
@@ -2262,11 +2559,57 @@ async function main() {
   const attempts = [];
   const writablePaths = Array.isArray(opts.writablePaths) ? opts.writablePaths : [];
   const ignorePaths = resolveEffectiveIgnorePaths(cfg, opts);
+  const runStartMs = Date.now();
+  const rawIdleTimeoutSec =
+    opts.idleTimeoutSec !== undefined
+      ? opts.idleTimeoutSec
+      : laneCfg.idleTimeoutSec !== undefined
+        ? laneCfg.idleTimeoutSec
+        : cfg.idleTimeoutSec;
+  const idleTimeoutSecNum = Number(rawIdleTimeoutSec);
+  const idleTimeoutMs =
+    Number.isFinite(idleTimeoutSecNum) && idleTimeoutSecNum > 0 ? idleTimeoutSecNum * 1000 : 0;
+  const rawMaxFallbackSec =
+    opts.maxFallbackSec !== undefined ? opts.maxFallbackSec : cfg.maxFallbackWaitSec;
+  const maxFallbackSecNum = Number(rawMaxFallbackSec);
+  const maxFallbackWaitMs =
+    Number.isFinite(maxFallbackSecNum) && maxFallbackSecNum > 0 ? maxFallbackSecNum * 1000 : 0;
+  const cooledPlatformsInRun = new Set();
+  let workspaceSessionId = null;
+  let siblingWritablePathsAtStart = [];
+  if (writablePaths.length > 0) {
+    try {
+      siblingWritablePathsAtStart = getSiblingActiveWritablePaths(workDir);
+    } catch {
+      siblingWritablePathsAtStart = [];
+    }
+    if (!opts.scopeWarn && writablePatternsOverlap(writablePaths, siblingWritablePathsAtStart)) {
+      console.error(
+        `[Dispatch Conflict] 同工作区存在活跃写任务且可写路径重叠 (exit=25): 本任务=${writablePaths.join(",")} | 兄弟任务=${siblingWritablePathsAtStart.join(",")}（请等待其结束、改用独立 git worktree，或加 --scope-warn 强制并行）`
+      );
+      writeResult({
+        exitCode: 25,
+        lane: opts.lane,
+        profile: profileName,
+        reason: "concurrent_scope_conflict",
+      });
+      return 25;
+    }
+    workspaceSessionId = registerWorkspaceSession(workDir, writablePaths);
+  }
+  let lastFallbackFailure = null;
 
+  try {
   for (let i = 0; i < queue.length; i++) {
     const candidate = queue[i];
     const adapter = cfg.adapters[candidate.cli];
     const key = `${candidate.cli}:${candidate.model}`;
+    if (cooledPlatformsInRun.has(candidate.cli)) {
+      console.error(
+        `[Dispatch Skip] ${candidate.cli} 本轮已写入平台级冷却(${candidate.cli}:*)，跳过候选 ${key}`
+      );
+      continue;
+    }
     const logicalModel = candidate.logicalModel || candidate.model;
     const prompt = buildPrompt(specPath || "<prompt>", maxTurns, candidate, promptBuildOpts);
     const builtCmd = buildAdapterCommand(
@@ -2319,6 +2662,7 @@ async function main() {
     const res = await runAdapterAsync(spawnSpec, {
       cwd: workDir,
       timeoutMs,
+      idleTimeoutMs,
       maxBuffer: DEFAULT_MAX_BUFFER,
       onStdout: (text) => tracker.push(text),
     });
@@ -2380,8 +2724,16 @@ async function main() {
         `[Dispatch Timeout] ${key} 执行超时（${Math.round(timeoutMs / 60000)} 分钟），已终止。`
       );
     }
+    if (res.error && res.error.code === "ESTALLED") {
+      console.error(
+        `[Dispatch Stall] ${key} 连续无输出超过空闲阈值（${Math.round(idleTimeoutMs / 1000)}s），已早断以保护主对话 Prompt Cache。`
+      );
+    }
 
-    const combined = `${res.error?.message || ""}\n${res.stdout || ""}\n${res.stderr || ""}`;
+    const diagnosticText = `${res.error?.message || ""}\n${extractErrorDiagnosticText(
+      res.stdout,
+      res.stderr
+    )}`;
     const customRe = adapter.quotaErrorRegex ? new RegExp(adapter.quotaErrorRegex, "i") : null;
     const afterDirty = getGitDirtySnapshot(workDir, ignorePaths);
     const pseudoNoFilesModified = beforeDirty === null || beforeDirty === afterDirty;
@@ -2394,6 +2746,7 @@ async function main() {
         const scopeRes = auditWritableScope(workDir, writablePaths, {
           ignorePaths,
           beforeStates,
+          siblingWritablePaths: siblingWritablePathsAtStart,
         });
         if (!scopeRes.ok) {
           const inScopeFiles = scopeRes.auditedFiles.filter((rel) =>
@@ -2408,10 +2761,12 @@ async function main() {
             console.error(
               `[Dispatch Scope Warning] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}${inScopeNote}（已开启 --scope-warn，仅告警不中断）`
             );
+            if (scopeRes.hint) console.error(scopeRes.hint);
           } else {
             console.error(
               `[Dispatch Scope Violation] 检测到越界修改 (${scopeRes.violations.length} 个文件): ${scopeRes.violations.join(", ")}${inScopeNote}`
             );
+            if (scopeRes.hint) console.error(scopeRes.hint);
             attempts.push({
               cli: candidate.cli,
               logicalModel,
@@ -2525,14 +2880,27 @@ async function main() {
     const isExplicitEnvFail =
       pseudoSuccess ||
       Boolean(res.error) ||
-      DEFAULT_QUOTA_RE.test(combined) ||
-      Boolean(customRe && customRe.test(combined));
+      DEFAULT_QUOTA_RE.test(diagnosticText) ||
+      Boolean(customRe && customRe.test(diagnosticText));
     const isTimeout = Boolean(res.error && res.error.code === "ETIMEDOUT");
+    const isStall = Boolean(res.error && res.error.code === "ESTALLED");
+    const finalStatus = pseudoSuccess ? 1 : res.status ?? 1;
+    const failureReason = pseudoSuccess
+      ? "pseudo_success"
+      : isStall
+        ? "stalled"
+        : isTimeout
+          ? "timeout"
+          : res.error
+            ? res.error.code === "ABORT_ERR"
+              ? "aborted"
+              : res.error.code || "spawn_error"
+            : "failed";
 
     let shouldFallback = false;
     if (isExplicitEnvFail) {
-      // 超时但已经修改了文件时，不得视为环境故障切换下一候选
-      shouldFallback = !(isTimeout && !noFilesModified);
+      // 超时/空闲早断但已经修改了文件时，不得视为环境故障切换下一候选
+      shouldFallback = !((isTimeout || isStall) && !noFilesModified);
     } else if (noFilesModified && durationSec <= 15) {
       shouldFallback = true;
     }
@@ -2540,15 +2908,57 @@ async function main() {
     let savedCooldownKey = null;
     if (shouldFallback) {
       const usePlatformCooldown =
-        res.error?.code === "ENOENT" || PLATFORM_COOLDOWN_RE.test(combined);
+        res.error?.code === "ENOENT" || PLATFORM_COOLDOWN_RE.test(diagnosticText);
       const cooldownKey = usePlatformCooldown ? `${candidate.cli}:*` : key;
       const isLastCandidate = i >= queue.length - 1;
       // 末级候选命中显式环境/额度故障时同样写入冷却，避免冷却状态缺失。
       if (!isLastCandidate || isExplicitEnvFail) {
         saveCooldown(cooldownFile, cooldownKey, cooldownMs);
         savedCooldownKey = cooldownKey;
+        if (usePlatformCooldown) cooledPlatformsInRun.add(candidate.cli);
       }
       if (!isLastCandidate) {
+        const elapsedMs = Date.now() - runStartMs;
+        if (maxFallbackWaitMs > 0 && elapsedMs >= maxFallbackWaitMs) {
+          console.error(
+            `[Dispatch Budget] 已累计耗时 ${Math.round(elapsedMs / 1000)}s 达到回退总时长预算 ${Math.round(maxFallbackWaitMs / 1000)}s，中止继续回退以保护主对话 Prompt Cache。`
+          );
+          attempts.push({
+            cli: candidate.cli,
+            logicalModel,
+            model: candidate.model,
+            status: finalStatus,
+            durationSec,
+            cooldownKey,
+          });
+          appendMetric(metricsFile, {
+            ts: new Date().toISOString(),
+            lane: opts.lane,
+            profile: profileName,
+            primary: primaryModel,
+            executedBy: key,
+            effort,
+            context,
+            fallbackCount: i,
+            durationSec,
+            status: finalStatus,
+            dirtyChanged: !noFilesModified,
+            reason: "fallback_budget_exceeded",
+            ...metricSpeedFields,
+            attempts,
+          });
+          console.error(
+            `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified} | 回退预算耗尽${speedSuffix}`
+          );
+          writeResult({
+            ...resultAttemptFields,
+            exitCode: finalStatus,
+            dirtyChanged: !noFilesModified,
+            reason: "fallback_budget_exceeded",
+            attempts: attempts.slice(),
+          });
+          return finalStatus;
+        }
         console.error(
           `[Dispatch Fallback] ${key} 触发额度/套餐/启动故障，记录冷却(${cooldownKey})并切换下一候选...`
         );
@@ -2560,6 +2970,32 @@ async function main() {
           durationSec,
           cooldownKey,
         });
+        lastFallbackFailure = {
+          exitCode: finalStatus,
+          metric: {
+            ts: new Date().toISOString(),
+            lane: opts.lane,
+            profile: profileName,
+            primary: primaryModel,
+            executedBy: key,
+            effort,
+            context,
+            fallbackCount: i,
+            durationSec,
+            status: finalStatus,
+            dirtyChanged: !noFilesModified,
+            reason: failureReason,
+            ...metricSpeedFields,
+            attempts: attempts.slice(),
+          },
+          fields: {
+            ...resultAttemptFields,
+            exitCode: finalStatus,
+            dirtyChanged: !noFilesModified,
+            reason: failureReason,
+            attempts: attempts.slice(),
+          },
+        };
         continue;
       }
       if (isExplicitEnvFail) {
@@ -2569,7 +3005,6 @@ async function main() {
       }
     }
 
-    const finalStatus = pseudoSuccess ? 1 : res.status ?? 1;
     attempts.push({
       cli: candidate.cli,
       logicalModel,
@@ -2593,17 +3028,8 @@ async function main() {
       ...metricSpeedFields,
       attempts: attempts.slice(),
     });
-    const failureReason = pseudoSuccess
-      ? "pseudo_success"
-      : isTimeout
-        ? "timeout"
-        : res.error
-          ? res.error.code === "ABORT_ERR"
-            ? "aborted"
-            : res.error.code || "spawn_error"
-          : "failed";
     console.error(
-      `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}${speedSuffix}`
+      `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}${isStall ? " | 空闲早断" : ""}${speedSuffix}`
     );
     writeResult({
       ...resultAttemptFields,
@@ -2614,8 +3040,25 @@ async function main() {
     });
     return finalStatus;
   }
+  if (lastFallbackFailure) {
+    if (lastFallbackFailure.metric) {
+      appendMetric(metricsFile, lastFallbackFailure.metric);
+    }
+    console.error(
+      `\n[Dispatch Summary] FAILED (exit=${lastFallbackFailure.exitCode}) | 后续候选均已跳过或未执行 | Reason=${lastFallbackFailure.fields.reason}`
+    );
+    writeResult(lastFallbackFailure.fields);
+    return lastFallbackFailure.exitCode;
+  }
   writeResult({ exitCode: 1, lane: opts.lane, profile: profileName, reason: "no_attempt" });
   return 1;
+  } finally {
+    if (workspaceSessionId) {
+      try {
+        unregisterWorkspaceSession(workDir, workspaceSessionId);
+      } catch {}
+    }
+  }
 }
 
 module.exports = {
@@ -2681,6 +3124,10 @@ module.exports = {
   collectGitChangedFiles,
   snapshotChangedFileStates,
   auditWritableScope,
+  registerWorkspaceSession,
+  unregisterWorkspaceSession,
+  getSiblingActiveWritablePaths,
+  writablePatternsOverlap,
 };
 
 if (require.main === module) {

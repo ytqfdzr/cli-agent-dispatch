@@ -143,6 +143,15 @@ Manifest 为纯 JSON 对象，任务 `spec` 的相对路径按 `baseDir` / Manif
 - 冷却信息跨任务、跨批次共享，因此一个任务触发某 CLI 限额后，同批次其它任务会自动错峰到其它 CLI，无需人工干预。
 - `--no-cooldown` 可忽略冷却表（仍会正常写入），适合调试；`--no-auto-trust` 可跳过 worktree 父目录的自动信任预热。
 
+### 3.3 共享工作区单波轻并发（内置活跃会话锁）
+
+对于单波次、2–3 个**可写路径严格零交集**且不想建多个 `git worktree` 的轻量并行任务，可在同一 `--dir` 同时发起多条 `dispatch.js --writable-paths <globs>`（建议配合 `--cli` 错峰分流至不同 CLI）：
+
+- 每个带 `--writable-paths` 的写任务会在 `os.tmpdir()/agent-router-active/<workDirHash>.json` 注册活跃会话（含 `pid` 与 `writablePaths`，结束自动注销并自动清理已退出 PID）。
+- **冲突拦截**：若新启动任务的 `writablePaths` 与同目录活跃兄弟任务存在重叠（且未传 `--scope-warn`），直接返回退出码 `25`（`concurrent_scope_conflict`）阻止并发踩踏。
+- **防越界互杀**：`auditWritableScope` 会自动合并启动时与结束时观测到的活跃兄弟 `writablePaths` 到临时忽略集，避免零重叠并行任务互相误触 `SCOPE_VIOLATION`（`26`）。
+- **指挥层红线**：后台外部派单运行期间，主代理不得直接修改同一工作区文件（如需同期改动请用 `--batch` 独立 worktree，或等派单全部完成后统一收口）。
+
 ---
 
 ## 4. Python / C++ / ROS 2 并发实战要点
@@ -199,7 +208,7 @@ node ./skills/multi-cli-agent-router/scripts/dispatch.js --batch examples/batch.
 | `1` | 通用错误 | 参数/Manifest 校验失败、DAG 非法（自依赖/悬空依赖）、非 git 仓库、脏基线被拒、冲突检查发现冲突、批次内任务失败（未命中 26/27 时） |
 | `23` | `preDispatch` | 单任务 `hooks.preDispatch` 门禁校验失败，已阻止派单 |
 | `24` | `postVerify` | 外部 CLI 返回 0，但本地 `hooks.postVerify` 或 `--post-verify` / `postVerify` 验收失败（批次中该任务状态 `verify_failed`） |
-| `25` | `precheck` | DAG 环依赖，或无偏序关系任务间 `writablePaths` 重叠预检失败；`--batch` / `--batch-resume` 建 worktree 前直接退出 |
+| `25` | `precheck` | DAG 环依赖、无偏序任务间 `writablePaths` 重叠预检失败，或共享工作区并发活跃写任务路径重叠冲突（`concurrent_scope_conflict`）；建 worktree / 派单前直接退出 |
 | `26` | `SCOPE_VIOLATION` | 任务改动超出 `writablePaths`（`ignorePaths` 之外的未授权文件）；单任务直接退出，批次中该任务状态 `scope_violation` 且批次最终退出码为 `26` |
 | `27` | `DEP_CONFLICT` | 下游 worktree 合并上游只读快照时发生 cherry-pick 冲突；该任务状态 `dep_conflict`，批次最终退出码为 `27` |
 | `130` | 中断 | 收到 SIGINT/SIGTERM，已终止活跃子进程、保存 `state.json`，可用 `--batch-resume` 续跑 |

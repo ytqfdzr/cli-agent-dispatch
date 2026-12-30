@@ -1167,3 +1167,226 @@ test("T25 metrics aggregates estOutputTokens, streamTokensPerSec, ttftSec and ma
   assert.match(report, /speed=~50\.0 token\/s/);
   assert.match(report, /stream=~240\.0 token\/s/);
 });
+
+// ---------------------------------------------------------------------------
+// T27: diagnostic text isolation, narrowed regexes, prompt cache protection
+// ---------------------------------------------------------------------------
+
+test("T27 extractErrorDiagnosticText isolates structured error frames and non-JSON lines", () => {
+  const { extractErrorDiagnosticText, isStructuredJsonError } = errors;
+
+  // Structured success/tool_result frames must never leak source/report text into diagnostics.
+  const noisyStdout = [
+    JSON.stringify({ type: "tool_result", content: "quota exceeded 认证失败 package.xml License credit" }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "HTTP 429 rate limit report" }] } }),
+    "plain diagnostic line",
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done 认证失败" }),
+  ].join("\n");
+  const diag1 = extractErrorDiagnosticText(noisyStdout, "stderr-always-included");
+  assert.match(diag1, /plain diagnostic line/);
+  assert.match(diag1, /stderr-always-included/);
+  assert.equal(diag1.includes("tool_result"), false);
+  assert.equal(diag1.includes("quota exceeded"), false);
+  assert.equal(diag1.includes("认证失败"), false);
+  assert.equal(diag1.includes("rate limit report"), false);
+
+  // Error frames (including Qoder CN error_code/pricingUrl) are extracted verbatim.
+  const qoderFrame = { error_code: "112", pricingUrl: "https://qoder.com.cn/pricing" };
+  const noisyErrorStdout = [
+    JSON.stringify({ type: "tool_result", content: "认证失败 quota exceeded" }),
+    JSON.stringify(qoderFrame),
+    "tail note",
+  ].join("\n");
+  const diag2 = extractErrorDiagnosticText(noisyErrorStdout, "");
+  assert.match(diag2, /"error_code":"112"/);
+  assert.match(diag2, /pricingUrl/);
+  assert.match(diag2, /tail note/);
+  assert.equal(diag2.includes("tool_result"), false);
+  assert.equal(diag2.includes("quota exceeded"), false);
+
+  // itemHasErrorMarker recognizes Qoder CN frames even without type/result wrapper.
+  assert.equal(isStructuredJsonError(JSON.stringify(qoderFrame)), true);
+  assert.equal(isStructuredJsonError(JSON.stringify({ error_code: "112" })), true);
+  assert.equal(isStructuredJsonError(JSON.stringify({ pricingUrl: "https://qoder.com.cn/pricing" })), true);
+  assert.equal(isStructuredJsonError(JSON.stringify({ type: "result", subtype: "success", is_error: false })), false);
+
+  // Whole-array JSON stdout: only error items survive.
+  const arrStdout = JSON.stringify([
+    { type: "tool_result", content: "认证失败 quota exceeded" },
+    { type: "result", is_error: true, result: "boom" },
+  ]);
+  const diag3 = extractErrorDiagnosticText(arrStdout, "");
+  assert.match(diag3, /"is_error":true/);
+  assert.equal(diag3.includes("tool_result"), false);
+
+  // stderr is always kept, tail-capped at 8 KB.
+  const longStderr = `${"HEAD-MARKER"}${"S".repeat(9000)}`;
+  const diag4 = extractErrorDiagnosticText("", longStderr);
+  assert.equal(diag4.length, 8192);
+  assert.equal(diag4.includes("HEAD-MARKER"), false);
+  assert.equal(diag4, longStderr.slice(longStderr.length - 8192));
+  const diag4b = extractErrorDiagnosticText("plain", longStderr);
+  assert.equal(diag4b, `plain\n${longStderr.slice(longStderr.length - 8192)}`);
+
+  // Plain stdout: <= 4096 keeps full text, larger keeps only tail 2048 chars.
+  const smallPlain = "P".repeat(4096);
+  assert.equal(extractErrorDiagnosticText(smallPlain, ""), smallPlain);
+  const largePlain = `${"H".repeat(5000)}${"T".repeat(2048)}`;
+  const diag5 = extractErrorDiagnosticText(largePlain, "");
+  assert.equal(diag5.length, 2048);
+  assert.equal(diag5, "T".repeat(2048));
+});
+
+test("T27 isPseudoSuccessError skips regex on structured success and catches Qoder CN frames", () => {
+  const preset = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, "../presets/default.preset.json"), "utf8")
+  );
+  const qoderAdapter = preset.adapters.qodercn;
+
+  // Success report body mentions quota/rate-limit keywords -> must NOT be treated as failure.
+  const successWithNoisyReport = {
+    status: 0,
+    stdout: JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "previous failure reason: HTTP 429 rate limit quota exceeded 认证失败 unauthorized",
+    }),
+    stderr: "",
+  };
+  assert.equal(errors.isPseudoSuccessError(successWithNoisyReport, qoderAdapter, true), false);
+
+  // NDJSON with tool_result source + final success result -> not flagged.
+  const ndjsonSuccess = {
+    status: 0,
+    stdout: [
+      JSON.stringify({ type: "tool_result", content: "quota exceeded 认证失败" }),
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "OK" }),
+    ].join("\n"),
+    stderr: "",
+  };
+  assert.equal(errors.isPseudoSuccessError(ndjsonSuccess, qoderAdapter, true), false);
+
+  // Qoder CN pricing frame without type/is_error is a structured JSON error.
+  const qoderFrame = {
+    status: 0,
+    stdout: '{"error_code":"112","pricingUrl":"https://qoder.com.cn/pricing"}',
+    stderr: "",
+  };
+  assert.equal(errors.isPseudoSuccessError(qoderFrame, qoderAdapter, false), true);
+  assert.equal(errors.isPseudoSuccessError(qoderFrame, qoderAdapter, true), true);
+
+  // Plain-text auth failure still caught via diagnostic text.
+  assert.equal(
+    errors.isPseudoSuccessError(
+      { status: 0, stdout: "Not logged in. Run `qodercli login`.", stderr: "" },
+      qoderAdapter,
+      true
+    ),
+    true
+  );
+});
+
+test("T27 narrowed quota regexes ignore false positives while keeping contextual matches", () => {
+  const preset = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, "../presets/default.preset.json"), "utf8")
+  );
+  assert.equal(preset.adapters.qoder.quotaErrorRegex, preset.adapters.qodercn.quotaErrorRegex);
+  const qoderRe = new RegExp(preset.adapters.qoder.quotaErrorRegex, "i");
+  const all = [
+    errors.DEFAULT_QUOTA_RE,
+    errors.PLATFORM_COOLDOWN_RE,
+    errors.PSEUDO_SUCCESS_RE,
+    qoderRe,
+  ];
+  for (const sample of [
+    "// Rate-limited",
+    "package.xml",
+    "src/app.js:403",
+    "line 403",
+    "License credit",
+    "credit balance",
+    "no package found",
+  ]) {
+    for (const re of all) {
+      assert.equal(re.test(sample), false, `${re} should not match: ${sample}`);
+    }
+  }
+  for (const sample of ["HTTP 429 rate limit", "status=403", "error 401", "insufficient_quota", "Rate-limited"]) {
+    assert.equal(qoderRe.test(sample), true, `qoder regex should match: ${sample}`);
+  }
+  assert.equal(errors.DEFAULT_QUOTA_RE.test("HTTP 429"), true);
+  assert.equal(errors.PLATFORM_COOLDOWN_RE.test("code: 403"), true);
+  assert.equal(errors.PSEUDO_SUCCESS_RE.test("insufficient credit"), true);
+
+  // Transient disconnects stay in model-level regexes only, not platform cooldown.
+  for (const transient of ["auth_unavailable", "运行时与共享服务断开连接"]) {
+    assert.equal(errors.DEFAULT_QUOTA_RE.test(transient), true, transient);
+    assert.equal(errors.PSEUDO_SUCCESS_RE.test(transient), true, transient);
+    assert.equal(errors.PLATFORM_COOLDOWN_RE.test(transient), false, transient);
+  }
+});
+
+test("T27 config defaults and preset lane idle/timeout budgets", () => {
+  const cfg = JSON.parse(
+    fs.readFileSync(
+      path.resolve(__dirname, "../skills/multi-cli-agent-router/assets/config.default.json"),
+      "utf8"
+    )
+  );
+  assert.equal(cfg.idleTimeoutSec, 120);
+  assert.equal(cfg.maxFallbackWaitSec, 360);
+
+  const preset = JSON.parse(
+    fs.readFileSync(path.resolve(__dirname, "../presets/default.preset.json"), "utf8")
+  );
+  const expected = {
+    scout: [4, 90],
+    "flash-video": [6, 120],
+    multimodal: [8, 120],
+    main: [10, 120],
+    "algo-opt": [12, 150],
+    "heavy-alt": [12, 150],
+    "ui-visual": [12, 150],
+    apex: [20, 180],
+  };
+  for (const [lane, [timeoutMinutes, idleTimeoutSec]] of Object.entries(expected)) {
+    assert.equal(preset.lanes[lane].timeoutMinutes, timeoutMinutes, `${lane}.timeoutMinutes`);
+    assert.equal(preset.lanes[lane].idleTimeoutSec, idleTimeoutSec, `${lane}.idleTimeoutSec`);
+  }
+
+  assert.equal(dispatch.parseArgs(["--idle-timeout", "0", "--max-fallback-sec", "0"]).idleTimeoutSec, 0);
+  assert.equal(dispatch.parseArgs(["--idle-timeout", "45"]).idleTimeoutSec, 45);
+  assert.equal(dispatch.parseArgs(["--max-fallback-sec", "12.5"]).maxFallbackSec, 12.5);
+  assert.throws(() => dispatch.parseArgs(["--idle-timeout", "-1"]), /非负数字/);
+  assert.throws(() => dispatch.parseArgs(["--max-fallback-sec", "abc"]), /非负数字/);
+  assert.throws(() => dispatch.parseArgs(["--idle-timeout"]), /缺少值/);
+});
+
+test("T27 runAdapterAsync enforces idleTimeoutMs, resets on output, and returns ESTALLED", async () => {
+  const stalled = await dispatch.runAdapterAsync(
+    { cmd: process.execPath, args: ["-e", "setInterval(() => {}, 1000);"] },
+    { timeoutMs: 10000, idleTimeoutMs: 200 }
+  );
+  assert.equal(stalled.status, null);
+  assert.ok(stalled.error);
+  assert.equal(stalled.error.code, "ESTALLED");
+  assert.ok(stalled.durationMs < 5000, `stalled duration=${stalled.durationMs}`);
+
+  const script = [
+    "let n = 0;",
+    "const t = setInterval(() => {",
+    "  n++;",
+    "  process.stdout.write('tick-' + n + '\\n');",
+    "  if (n >= 4) { clearInterval(t); process.exit(0); }",
+    "}, 150);",
+  ].join(" ");
+  const streamed = await dispatch.runAdapterAsync(
+    { cmd: process.execPath, args: ["-e", script] },
+    { timeoutMs: 10000, idleTimeoutMs: 500 }
+  );
+  assert.equal(streamed.status, 0, JSON.stringify(streamed));
+  assert.equal(streamed.error, undefined);
+  assert.match(streamed.stdout, /tick-1/);
+  assert.match(streamed.stdout, /tick-4/);
+});
