@@ -106,7 +106,9 @@ function escapeCmdArg(arg) {
 function resolveScriptCandidate(dir, scriptExpr) {
   const cleaned = String(scriptExpr || "").trim();
   if (!cleaned) return null;
-  const stripped = cleaned.replace(/^(?:%dp0%|%~dp0)[\\/]?/i, "");
+  const stripped = cleaned
+    .replace(/^(?:%dp0%|%~dp0)[\\/]?/i, "")
+    .replace(/[\\/]+/g, path.sep);
   if (!stripped) return null;
   if (path.isAbsolute(stripped)) return path.resolve(stripped);
   return path.resolve(dir, stripped);
@@ -176,7 +178,7 @@ function unwrapNpmCmdShim(cmdFilePath, opts = {}) {
   // Variant B: "%~dp0\path\to\entry.js" %*  (corepack-style shim)
   const dp0Match = /"%~dp0[\\/]([^"]+)"\s+%\*/i.exec(content);
   if (dp0Match) {
-    const scriptPath = path.resolve(dir, dp0Match[1]);
+    const scriptPath = path.resolve(dir, dp0Match[1].replace(/[\\/]+/g, path.sep));
     return buildShimResult(dir, scriptPath);
   }
 
