@@ -571,6 +571,18 @@ function buildAdapterFromForm(modal) {
     (value) => typeof value === "string" && value.trim().length > 0
   );
   if (effortTemplate) adapter.effortTemplate = effortTemplate;
+  const streamOutputFormat = [existing.streamOutputFormat, preset.streamOutputFormat].find(
+    (value) => typeof value === "string" && value.trim().length > 0
+  );
+  if (streamOutputFormat) adapter.streamOutputFormat = streamOutputFormat;
+  const streamExtraArgs = Array.isArray(existing.streamExtraArgs)
+    ? existing.streamExtraArgs
+    : Array.isArray(preset.streamExtraArgs)
+      ? preset.streamExtraArgs
+      : null;
+  if (streamExtraArgs && streamExtraArgs.length > 0) {
+    adapter.streamExtraArgs = streamExtraArgs.slice();
+  }
   const trustSource = isPlainObject(existing.trust)
     ? existing.trust
     : isPlainObject(preset.trust)

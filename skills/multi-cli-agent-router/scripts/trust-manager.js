@@ -4,7 +4,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const RETRY_DELAYS_MS = [30, 80, 150];
+const {
+  isPlainObject,
+  sleepSync,
+  writeTextAtomic,
+  writeJsonAtomic,
+} = require("./lib/utils.js");
+
 const BUILTIN_IDS = new Set([
   "codearts",
   "codebuddy",
@@ -16,54 +22,33 @@ const BUILTIN_IDS = new Set([
 const SUPPORTED_FORMATS = ["json-array", "json-map", "json-nested-bool", "json-project-record"];
 const PATH_STYLES = ["native", "posix", "posix-upper-drive", "native-lower-win32"];
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function sleepSync(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {}
-}
-
 function errorMessage(err) {
   return err && err.message ? err.message : String(err);
 }
 
-function writeTextAtomic(filePath, text) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(36)
-    .slice(2)}.tmp`;
+function backupFileBeforeMutate(filePath) {
   try {
-    fs.writeFileSync(tmpPath, text, "utf8");
-    let lastError = null;
-    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-      try {
-        fs.renameSync(tmpPath, filePath);
-        lastError = null;
-        break;
-      } catch (err) {
-        lastError = err;
-        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY");
-        if (!retryable || attempt >= RETRY_DELAYS_MS.length) {
-          throw err;
-        }
-        sleepSync(RETRY_DELAYS_MS[attempt]);
-      }
-    }
-    if (lastError) throw lastError;
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
-    } catch {}
-    throw err;
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return null;
+    const bakPath = `${filePath}.bak`;
+    fs.copyFileSync(filePath, bakPath);
+    return bakPath;
+  } catch {
+    return null;
   }
 }
 
-function writeJsonAtomic(filePath, data) {
-  writeTextAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`);
+function isProcessAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    if (err && err.code === "EPERM") return true;
+    return false;
+  }
 }
 
 const LOCK_STALE_MS = 10000;
@@ -95,7 +80,23 @@ function withFileLock(filePath, fn) {
       let stale = false;
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) stale = true;
+        const ageMs = Date.now() - st.mtimeMs;
+        let lockInfo = null;
+        try {
+          const raw = fs.readFileSync(lockPath, "utf8");
+          const parsed = JSON.parse(raw);
+          if (isPlainObject(parsed)) lockInfo = parsed;
+        } catch {}
+        const lockPid = lockInfo ? Number(lockInfo.pid) : NaN;
+        if (Number.isInteger(lockPid) && lockPid > 0) {
+          if (!isProcessAlive(lockPid)) {
+            stale = true;
+          } else {
+            stale = false;
+          }
+        } else if (ageMs > LOCK_STALE_MS) {
+          stale = true;
+        }
       } catch (statErr) {
         if (statErr && statErr.code === "ENOENT") continue;
         stale = true;
@@ -1127,6 +1128,7 @@ function applyTrustForCli(entry, targetDir, options = {}) {
     };
   }
   try {
+    backupFileBeforeMutate(configPath);
     entry._driver.apply(configPath, targetDir, { homeDir: options.homeDir });
     return {
       id,
@@ -1173,6 +1175,7 @@ function removeTrustForCli(entry, targetDir, options = {}) {
     };
   }
   try {
+    backupFileBeforeMutate(configPath);
     entry._driver.remove(configPath, targetDir, { homeDir: options.homeDir });
     return {
       id,
@@ -1390,6 +1393,8 @@ module.exports = {
   removeTrustBatch,
   writeJsonAtomic,
   withFileLock,
+  backupFileBeforeMutate,
+  isProcessAlive,
   isUnsafeAutoTrustDir,
   resolveTrustIdsForCli,
   ensureAutoTrustForCli,

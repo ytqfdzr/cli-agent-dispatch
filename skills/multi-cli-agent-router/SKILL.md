@@ -56,7 +56,7 @@ description: 纯路由框架技能 (多 CLI 多 Agent 协同路由 + 独立模�
    # --writable-paths <globs> --ignore-paths <globs> --no-default-ignore --scope-warn --post-verify <cmd>
    ```
 
-   运行中会自动流式追踪并在 `stderr` 展示实时吞吐速度（`tok/s` / `~tok/s` / `B/s`，`--no-progress` 可关闭），结束时在 `[Dispatch Summary]` 与 `~/.agent-router-metrics.jsonl` 汇总输出速度与 Token 统计。脚本仅在额度/套餐/429 故障或未修改任何文件即退出时记录冷却并自动切换下一候选；若已改动文件但测试失败 (含 `postVerify` 返回码 24) 则直接停下防止脏现场覆盖。无头派单常需 3–15 分钟，后台运行时建议将通知超时设为 `600–900s` 并等待完成通知，避免中途反复轮询空烧高上下文缓存。
+   运行中会自动流式追踪并在 `stderr` 展示实时吞吐速度（`token/s` / `~token/s` / 等待期 `-- token/s`，`--no-progress` 可关闭），结束时在 `[Dispatch Summary]` 与 `~/.agent-router-metrics.jsonl` 汇总输出速度与 Token 统计。脚本仅在额度/套餐/429 故障或未修改任何文件即退出时记录冷却并自动切换下一候选；若已改动文件但测试失败 (含 `postVerify` 返回码 24) 则直接停下防止脏现场覆盖。无头派单常需 3–15 分钟，后台运行时建议将通知超时设为 `600–900s` 并等待完成通知，避免中途反复轮询空烧高上下文缓存。
 
 4. **双验证、熔断升级与指挥官提交**:
    - **绝不轻信自报通过**: 指挥层亲自重跑验收命令核对真实退出码，并审 `git diff`。小修可直接收口。

@@ -10,6 +10,11 @@ const {
   loadConfigFileWithExtends,
   loadCooldowns,
 } = require("../../skills/multi-cli-agent-router/scripts/dispatch.js");
+const {
+  isPlainObject,
+  writeTextAtomic,
+  writeJsonAtomic,
+} = require("../../skills/multi-cli-agent-router/scripts/lib/utils.js");
 
 const DEFAULT_CONFIG_PATH = path.resolve(
   __dirname,
@@ -19,12 +24,6 @@ const DEFAULT_COOLDOWN_FILE = path.join(
   os.tmpdir(),
   "multi-cli-agent-router-cooldown.json"
 );
-
-const RETRY_DELAYS_MS = [30, 80, 150];
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 function cloneValue(value) {
   if (Array.isArray(value)) return value.map(cloneValue);
@@ -36,12 +35,6 @@ function cloneValue(value) {
     return out;
   }
   return value;
-}
-
-function sleepSync(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {}
 }
 
 function resolveTargetConfigPath({
@@ -75,38 +68,6 @@ function readRawConfig(filePath) {
       data: null,
       error: err && err.message ? err.message : String(err),
     };
-  }
-}
-
-function writeJsonAtomic(filePath, data) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(36)
-    .slice(2)}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    let lastError = null;
-    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-      try {
-        fs.renameSync(tmpPath, filePath);
-        lastError = null;
-        break;
-      } catch (err) {
-        lastError = err;
-        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY");
-        if (!retryable || attempt >= RETRY_DELAYS_MS.length) {
-          throw err;
-        }
-        sleepSync(RETRY_DELAYS_MS[attempt]);
-      }
-    }
-    if (lastError) throw lastError;
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
-    } catch {}
-    throw err;
   }
 }
 

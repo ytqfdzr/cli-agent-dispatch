@@ -278,6 +278,7 @@
       "contextFlag": "",
       "attachFlag": "--attachment",
       "positionalPrompt": false,
+      "streamOutputFormat": "stream-json",
       "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
       "models": {
         "qwen3.8-flash": "Qwen3.8-Flash",
@@ -309,6 +310,7 @@
       "contextFlag": "",
       "attachFlag": "--attachment",
       "positionalPrompt": false,
+      "streamOutputFormat": "stream-json",
       "quotaErrorRegex": "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
       "models": {
         "qwen3.8-flash": "Qwen3.8-Flash",

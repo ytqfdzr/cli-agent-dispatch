@@ -531,12 +531,17 @@ test("resolveSpawnSpec on win32 resolves .exe to direct spawn without shell", ()
   assert.deepEqual(spec, { cmd: "C:\\bin\\codebuddy.EXE", args, shell: false });
 });
 
-test("resolveSpawnSpec on win32 escapes args and uses shell for .cmd", () => {
+test("resolveSpawnSpec on win32 wraps .cmd through ComSpec /d /s /c with windowsVerbatimArguments", () => {
   const args = ["-p", "hello & world", "100%"];
   const spec = resolveSpawnSpec("codebuddy", args, "win32", () => "C:\\bin\\codebuddy.cmd");
-  assert.equal(spec.cmd, "codebuddy");
-  assert.equal(spec.shell, true);
-  assert.deepEqual(spec.args, ["-p", '"hello & world"', '"100%%"']);
+  assert.equal(spec.cmd, process.env.ComSpec || "cmd.exe");
+  assert.equal(spec.shell, false);
+  assert.equal(spec.windowsVerbatimArguments, true);
+  assert.deepEqual(spec.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.equal(
+    spec.args[3],
+    `"${["C:\\bin\\codebuddy.cmd", "-p", '"hello & world"', '"100%%"'].join(" ")}"`
+  );
 });
 
 test("resolveSpawnSpec on win32 uses existing path directly", () => {
@@ -2247,6 +2252,8 @@ test("T23 offload policy constants, clamping and printLanes policy line", () => 
   assert.equal(presetRaw.lanes.scout.readOnly, true);
   assert.equal(presetRaw.adapters.codebuddy.streamOutputFormat, "stream-json");
   assert.equal(presetRaw.adapters.doubao.streamOutputFormat, "stream-json");
+  assert.equal(presetRaw.adapters.qoder.streamOutputFormat, "stream-json");
+  assert.equal(presetRaw.adapters.qodercn.streamOutputFormat, "stream-json");
   assert.ok(presetRaw.adapters.codebuddy.baseArgs.includes("json"));
   assert.ok(presetRaw.adapters.doubao.baseArgs.includes("json"));
 
@@ -2322,7 +2329,7 @@ test("T23 parseArgs --prompt/--no-progress and buildPrompt readOnly/promptText v
   assert.ok(normal3.includes("/repo/.specs/a.md"));
 });
 
-test("T23 resolveRuntimeStreamArgs only replaces json output flags when stream progress enabled", () => {
+test("T23 resolveRuntimeStreamArgs replaces json flags and injects streamExtraArgs when progress enabled", () => {
   const adapter = { streamOutputFormat: "stream-json" };
   assert.deepEqual(
     T23_DISPATCH.resolveRuntimeStreamArgs(
@@ -2331,6 +2338,22 @@ test("T23 resolveRuntimeStreamArgs only replaces json output flags when stream p
       {}
     ),
     ["-p", "x", "--output-format", "stream-json", "-o", "stream-json", "--output-format", "text"]
+  );
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(
+      ["-p", "--model", "sonnet", "--output-format", "json", "do task"],
+      { streamOutputFormat: "stream-json", streamExtraArgs: ["--verbose"] },
+      {}
+    ),
+    ["-p", "--model", "sonnet", "--output-format", "stream-json", "--verbose", "do task"]
+  );
+  assert.deepEqual(
+    T23_DISPATCH.resolveRuntimeStreamArgs(
+      ["-p", "--verbose", "--output-format", "json", "do task"],
+      { streamOutputFormat: "stream-json", streamExtraArgs: ["--verbose"] },
+      {}
+    ),
+    ["-p", "--verbose", "--output-format", "stream-json", "do task"]
   );
   assert.deepEqual(
     T23_DISPATCH.resolveRuntimeStreamArgs(["--output-format", "json"], adapter, { noProgress: true }),
@@ -2349,8 +2372,45 @@ test("T23 resolveRuntimeStreamArgs only replaces json output flags when stream p
 test("T23 extractStreamMetrics handles all specified multi-CLI event formats", () => {
   const cases = [
     [{ type: "usage_update", usage: { input_tokens: 10, output_tokens: 20 } }, 10, 20],
+    [
+      {
+        type: "system",
+        subtype: "usage_update",
+        _meta: {
+          "codebuddy.ai/sessionCost": {
+            total: { usage: { inputTokens: 1000, outputTokens: 45 } },
+          },
+        },
+      },
+      1000,
+      45,
+    ],
+    [
+      {
+        type: "system",
+        subtype: "usage_update",
+        _messageId: "msg-cb-1",
+        _meta: {
+          "codebuddy.ai/turnUsage": {
+            stage: { messageId: "msg-cb-1" },
+            total: { usage: { input_tokens: 500, output_tokens: 20 } },
+          },
+        },
+      },
+      500,
+      20,
+    ],
     [{ type: "assistant", message: { usage: { input_tokens: 11, output_tokens: 21 } } }, 11, 21],
     [{ type: "result", usage: { input_tokens: 12, output_tokens: 22 }, num_turns: 3 }, 12, 22],
+    [
+      {
+        type: "result",
+        usage: { input_tokens: 0, output_tokens: 0 },
+        modelUsage: { "hy4.1-flash": { inputTokens: 120, outputTokens: 34 } },
+      },
+      120,
+      34,
+    ],
     [{ type: "assistant", message: { usage: { inputTokens: 13, outputTokens: 23 } } }, 13, 23],
     [{ type: "result", result: { usage: { input_tokens: 14, output_tokens: 24 } } }, 14, 24],
     [{ type: "step_finish", part: { tokens: { input: 15, output: 25 } } }, 15, 25],
@@ -2379,6 +2439,48 @@ test("T23 extractStreamMetrics handles all specified multi-CLI event formats", (
     event: { type: "content_block_delta", delta: { type: "text_delta", text: "你好" } },
   });
   assert.equal(delta.text, "你好");
+  const thinkingDelta = T23_DISPATCH.extractStreamMetrics({
+    type: "stream_event",
+    event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "step1" } },
+  });
+  assert.equal(thinkingDelta.text, "step1");
+  const jsonDelta = T23_DISPATCH.extractStreamMetrics({
+    type: "stream_event",
+    event: { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: "{\"a\":1}" } },
+  });
+  assert.equal(jsonDelta.text, "{\"a\":1}");
+  const codeartsPart = T23_DISPATCH.extractStreamMetrics({
+    type: "text",
+    part: { id: "prt_1", type: "text", text: "CodeArts output" },
+  });
+  assert.equal(codeartsPart.text, "CodeArts output");
+  const codexItem = T23_DISPATCH.extractStreamMetrics({
+    type: "item.completed",
+    item: { id: "item_1", type: "agent_message", text: "Codex reply" },
+  });
+  assert.equal(codexItem.text, "Codex reply");
+  const codexCmd = T23_DISPATCH.extractStreamMetrics({
+    type: "item.completed",
+    item: { id: "item_2", type: "command_execution", text: "ignored stdout" },
+  });
+  assert.equal(codexCmd, null);
+  const piDelta = T23_DISPATCH.extractStreamMetrics({
+    type: "message_update",
+    assistantMessageEvent: { type: "text_delta", delta: "Pi chunk" },
+  });
+  assert.equal(piDelta.text, "Pi chunk");
+  const toolBlock = T23_DISPATCH.extractStreamMetrics({
+    type: "assistant",
+    message: {
+      id: "m-tool",
+      content: [
+        { type: "thinking", thinking: "think" },
+        { type: "tool_use", name: "Write", input: { path: "a.js", content: "console.log(1);" } },
+      ],
+    },
+  });
+  assert.ok(toolBlock.text.includes("think"));
+  assert.ok(toolBlock.text.includes("console.log(1);"));
   const res = T23_DISPATCH.extractStreamMetrics({
     type: "result",
     usage: { output_tokens: 30 },
@@ -2389,7 +2491,14 @@ test("T23 extractStreamMetrics handles all specified multi-CLI event formats", (
   assert.equal(T23_DISPATCH.extractStreamMetrics({ type: "ping" }), null);
 });
 
-test("T23 createSpeedTracker computes measured tok/s, estimated ~tok/s, B/s and throttled progress", () => {
+test("T23 estimateTokensFromText weights CJK higher than ASCII and respects custom charsPerToken", () => {
+  assert.equal(T23_DISPATCH.estimateTokensFromText(""), 0);
+  assert.equal(T23_DISPATCH.estimateTokensFromText("abcd".repeat(20)), 20);
+  assert.equal(T23_DISPATCH.estimateTokensFromText("中文测试中文测试中文测试"), 8); // 12 / 1.5
+  assert.equal(T23_DISPATCH.estimateTokensFromText("中文测试中文测试中文测试", 4), 3);
+});
+
+test("T23 createSpeedTracker computes measured token/s, estimated ~token/s, pending/none without B/s, and deduplicates", () => {
   let now = 10000;
   const measured = T23_DISPATCH.createSpeedTracker({
     startMs: now,
@@ -2397,33 +2506,97 @@ test("T23 createSpeedTracker computes measured tok/s, estimated ~tok/s, B/s and 
     noProgress: true,
   });
   const line =
-    JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 100, output_tokens: 600 } } }) +
+    JSON.stringify({ type: "assistant", message: { id: "m1", usage: { input_tokens: 100, output_tokens: 600 } } }) +
     "\n";
   const raw = Buffer.from(line, "utf8");
   measured.push(raw.subarray(0, 19));
+  assert.equal(measured.snapshot().speedLabel, "-- token/s");
+  assert.equal(measured.snapshot().speedMode, "pending");
   now += 10000;
   measured.push(raw.subarray(19));
+  // Same messageId usage from turnUsage + message_delta must NOT double-count
+  measured.push(
+    JSON.stringify({
+      type: "stream_event",
+      _messageId: "m1",
+      event: { type: "message_delta", usage: { input_tokens: 100, output_tokens: 600 } },
+    }) + "\n"
+  );
   const s1 = measured.finish();
   assert.equal(s1.inputTokens, 100);
   assert.equal(s1.outputTokens, 600);
   assert.equal(s1.tokensPerSec, 60);
-  assert.equal(s1.speedLabel, "60.0 tok/s");
+  assert.equal(s1.speedLabel, "60.0 token/s");
+  assert.equal(s1.speedMode, "measured");
 
   let t2 = 0;
   const est = T23_DISPATCH.createSpeedTracker({ startMs: 0, now: () => t2, noProgress: true });
-  est.push(JSON.stringify({ type: "stream_event", event: { delta: "abcd".repeat(20) } }) + "\n");
+  est.push(JSON.stringify({ type: "stream_event", message_id: "dm1", event: { delta: "abcd".repeat(20) } }) + "\n");
+  // Assistant message for same turn with tool_use payload should take max(delta, block) without double-counting delta
+  est.push(
+    JSON.stringify({
+      type: "assistant",
+      uuid: "u-dm1",
+      message: {
+        id: "dm1",
+        content: [
+          { type: "text", text: "abcd".repeat(20) },
+          { type: "tool_use", name: "Write", input: { code: "x".repeat(80) } },
+        ],
+      },
+    }) + "\n"
+  );
+  // Second turn must accumulate (not Math.max)
+  est.push(
+    JSON.stringify({
+      type: "assistant",
+      uuid: "u-dm2",
+      message: { id: "dm2", content: [{ type: "thinking", thinking: "你好世界你好" }] },
+    }) + "\n"
+  );
   t2 = 2000;
   const s2 = est.finish();
   assert.equal(s2.outputTokens, 0);
-  assert.equal(s2.speedLabel, "~10.0 tok/s");
+  assert.ok(s2.estOutputTokens > 40, `expected >40 est tokens, got ${s2.estOutputTokens}`);
+  assert.match(s2.speedLabel, /^~[\d.]+ token\/s$/);
+  assert.equal(s2.speedMode, "estimated");
 
-  const bytesTracker = T23_DISPATCH.createSpeedTracker({
+  // QoderCN-style split assistant blocks (thinking + text with same message.id, distinct uuid, usage=0)
+  const qoderTracker = T23_DISPATCH.createSpeedTracker({ startMs: 0, now: () => 1000, noProgress: true });
+  qoderTracker.push(
+    JSON.stringify({
+      type: "assistant",
+      uuid: "q-1",
+      message: { id: "chatcmpl-1", content: [{ type: "thinking", thinking: "a".repeat(40) }], usage: { output_tokens: 0 } },
+    }) + "\n"
+  );
+  qoderTracker.push(
+    JSON.stringify({
+      type: "assistant",
+      uuid: "q-2",
+      message: { id: "chatcmpl-1", content: [{ type: "text", text: "b".repeat(40) }], usage: { output_tokens: 0 } },
+    }) + "\n"
+  );
+  qoderTracker.push(JSON.stringify({ type: "result", uuid: "q-3", usage: { output_tokens: 0 }, result: "ok" }) + "\n");
+  const sq = qoderTracker.finish();
+  assert.equal(sq.outputTokens, 0);
+  assert.equal(sq.estOutputTokens, 20);
+  assert.equal(sq.speedLabel, "~20.0 token/s");
+  assert.equal(sq.speedMode, "estimated");
+
+  // Plain non-json output never falls back to B/s
+  const emptyTracker = T23_DISPATCH.createSpeedTracker({
     startMs: 0,
     now: () => 1000,
     noProgress: true,
   });
-  bytesTracker.push("plain non-json line\n");
-  assert.match(bytesTracker.finish().speedLabel, /^\d+ B\/s$/);
+  emptyTracker.push("plain non-json line\n");
+  assert.equal(emptyTracker.snapshot().speedLabel, "-- token/s");
+  assert.equal(emptyTracker.snapshot().speedMode, "pending");
+  const sEmpty = emptyTracker.finish();
+  assert.equal(sEmpty.speedLabel, "0.0 token/s");
+  assert.equal(sEmpty.speedMode, "none");
+  assert.ok(!sEmpty.speedLabel.includes("B/s"));
 
   const writes = [];
   let t3 = 0;
@@ -2438,6 +2611,8 @@ test("T23 createSpeedTracker computes measured tok/s, estimated ~tok/s, B/s and 
   prog.push(JSON.stringify({ type: "stream_event", event: { delta: " world" } }) + "\n");
   assert.equal(writes.length, 1);
   assert.ok(writes[0].includes("[Dispatch Progress]"));
+  assert.ok(writes[0].includes("token/s"));
+  assert.ok(writes[0].includes("OutTokens=~"));
   t3 = 10000;
   prog.push("\n");
   assert.equal(writes.length, 2);
@@ -2486,7 +2661,7 @@ test("T23 runAdapterAsync streams output and returns ETIMEDOUT on timeout", asyn
   assert.equal(ok.error, undefined);
   const stats = tracker.finish();
   assert.equal(stats.outputTokens, 80);
-  assert.match(stats.speedLabel, / tok\/s$/);
+  assert.match(stats.speedLabel, / token\/s$/);
 
   const to = await T23_DISPATCH.runAdapterAsync(
     { cmd: process.execPath, args: ["-e", "setInterval(() => {}, 1000);"], shell: false },
@@ -2544,7 +2719,7 @@ test("T23 E2E CLI: --prompt without --spec streams speed summary/metrics and mis
     });
     assert.equal(ok.status, 0, `stdout=${ok.stdout}\nstderr=${ok.stderr}`);
     assert.match(ok.stderr, /\[Dispatch Summary\] SUCCESS/);
-    assert.match(ok.stderr, /OutTokens=100 \| Speed=[\d.]+ tok\/s/);
+    assert.match(ok.stderr, /OutTokens=100 \| Speed=[\d.]+ token\/s/);
 
     const metricLines = fs
       .readFileSync(path.join(aux, ".agent-router-metrics.jsonl"), "utf8")
@@ -2555,7 +2730,7 @@ test("T23 E2E CLI: --prompt without --spec streams speed summary/metrics and mis
     assert.equal(lastMetric.outputTokens, 100);
     assert.equal(lastMetric.turns, 2);
     assert.ok(lastMetric.tokensPerSec > 0);
-    assert.ok(lastMetric.speedLabel.endsWith(" tok/s"));
+    assert.ok(lastMetric.speedLabel.endsWith(" token/s"));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

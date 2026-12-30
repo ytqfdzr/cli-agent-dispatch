@@ -18,6 +18,12 @@ const path = require("node:path");
 
 const dispatch = require("./dispatch.js");
 const trustManager = require("./trust-manager.js");
+const {
+  isPlainObject,
+  writeTextAtomic,
+  writeJsonAtomic,
+  killChildProcessTree,
+} = require("./lib/utils.js");
 
 const DISPATCH_SCRIPT = path.join(__dirname, "dispatch.js");
 const EXIT_PRECHECK = 25;
@@ -33,10 +39,6 @@ const FAIL_TERMINAL = new Set([
   "cancelled",
   "verify_failed",
 ]);
-
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
-}
 
 function nowIso() {
   return new Date().toISOString();
@@ -513,8 +515,33 @@ function selectSpreadRouting(task, cfg, cooldowns, inFlightByCli, opts = {}) {
   const maxPerCli =
     Number.isInteger(opts.maxPerCli) && opts.maxPerCli > 0 ? opts.maxPerCli : 1;
   const inFlight = isPlainObject(inFlightByCli) ? inFlightByCli : {};
+  const inFlightKeys = isPlainObject(opts.inFlightByKey) ? opts.inFlightByKey : null;
   const count = (cli) => Number(inFlight[cli] || 0) || 0;
   const distribution = opts.cliDistribution || "spread";
+  const queueList = (selection && selection.queue) || [];
+  const keyOfCandidate = (c) =>
+    c ? `${c.cli}:${c.logicalModel || c.model || "*"}` : null;
+  const pickKey = (cli) => {
+    const cands = queueList.filter((c) => c && c.cli === cli);
+    if (cands.length === 0) return null;
+    if (!inFlightKeys) return keyOfCandidate(cands[0]);
+    let best = null;
+    let bestCount = Infinity;
+    for (const c of cands) {
+      const k = keyOfCandidate(c);
+      const n = Number(inFlightKeys[k] || 0) || 0;
+      if (n < bestCount) {
+        bestCount = n;
+        best = k;
+      }
+    }
+    return best;
+  };
+  const keyCount = (cli) => {
+    if (!inFlightKeys) return 0;
+    const k = pickKey(cli);
+    return k ? Number(inFlightKeys[k] || 0) || 0 : 0;
+  };
 
   if (task && task.cli) {
     if (!availableClis.includes(task.cli)) {
@@ -526,6 +553,7 @@ function selectSpreadRouting(task, cfg, cooldowns, inFlightByCli, opts = {}) {
     return {
       ready: true,
       assignedCli: task.cli,
+      assignedKey: pickKey(task.cli),
       cliFilter: task.cli,
       cliPriority: null,
       availableClis,
@@ -536,6 +564,8 @@ function selectSpreadRouting(task, cfg, cooldowns, inFlightByCli, opts = {}) {
     const ordered = availableClis.slice().sort((a, b) => {
       const diff = count(a) - count(b);
       if (diff !== 0) return diff;
+      const keyDiff = keyCount(a) - keyCount(b);
+      if (keyDiff !== 0) return keyDiff;
       return availableClis.indexOf(a) - availableClis.indexOf(b);
     });
     if (count(ordered[0]) >= maxPerCli) {
@@ -544,6 +574,7 @@ function selectSpreadRouting(task, cfg, cooldowns, inFlightByCli, opts = {}) {
     return {
       ready: true,
       assignedCli: ordered[0],
+      assignedKey: pickKey(ordered[0]),
       cliFilter: null,
       cliPriority: ordered,
       availableClis,
@@ -565,6 +596,7 @@ function selectSpreadRouting(task, cfg, cooldowns, inFlightByCli, opts = {}) {
   return {
     ready: true,
     assignedCli: ordered[0],
+    assignedKey: pickKey(ordered[0]),
     cliFilter: null,
     cliPriority: ordered,
     availableClis,
@@ -823,7 +855,7 @@ function prepareTaskWorktree(params) {
 function saveState(runDir, state) {
   state.updatedAt = nowIso();
   state.stateFile = path.join(runDir, "state.json");
-  trustManager.writeJsonAtomic(state.stateFile, state);
+  writeJsonAtomic(state.stateFile, state);
 }
 
 function statusTag(status) {
@@ -1068,25 +1100,83 @@ function printDryRun(manifest, plan, cfg) {
 // 7. Worker execution
 // ---------------------------------------------------------------------------
 
-function killChildTree(child) {
-  if (!child || child.exitCode !== null || !child.pid) return;
+const STRUCTURED_RESULT_FIELDS = [
+  "executedBy",
+  "model",
+  "logicalModel",
+  "effort",
+  "context",
+  "durationSec",
+  "inputTokens",
+  "outputTokens",
+  "speedTokPerSec",
+  "speedMode",
+  "reason",
+  "fallbackCount",
+];
+
+function readTaskResultFile(resultPath) {
   try {
-    if (process.platform === "win32") {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-    } else {
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
-      }
+    if (!resultPath || !fs.existsSync(resultPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractTaskTelemetry(resultPath, logPath, logText) {
+  const out = {};
+  const data = readTaskResultFile(resultPath);
+  if (data) {
+    for (const key of STRUCTURED_RESULT_FIELDS) {
+      if (data[key] !== undefined && data[key] !== null) out[key] = data[key];
     }
-  } catch {}
+    if (typeof data.speedTokPerSec === "number" && data.speedTokPerSec > 0) {
+      out.speed = `${data.speedTokPerSec} tok/s`;
+    }
+  }
+  let text = typeof logText === "string" ? logText : null;
+  if (text === null && logPath) {
+    try {
+      if (fs.existsSync(logPath)) text = fs.readFileSync(logPath, "utf8");
+    } catch {}
+  }
+  if (!out.executedBy && text) {
+    const re = /ExecutedBy=([^\s|]+)/g;
+    let m;
+    while ((m = re.exec(text))) out.executedBy = m[1];
+  }
+  if (!out.speed && text) {
+    const parsed = parseSpeedFromText(text.length > 65536 ? text.slice(-65536) : text);
+    if (parsed) out.speed = parsed;
+  }
+  if (!out.speed && logPath) {
+    const fromLog = extractSpeedFromLog(logPath);
+    if (fromLog) out.speed = fromLog;
+  }
+  return out;
+}
+
+function telemetryFields(t) {
+  const fields = {};
+  if (!t) return fields;
+  for (const key of STRUCTURED_RESULT_FIELDS) {
+    if (t[key] !== undefined) fields[key] = t[key];
+  }
+  if (t.speed) fields.speed = t.speed;
+  return fields;
+}
+
+function abortReasonText(signal) {
+  const r = signal && signal.reason;
+  if (typeof r === "string" && r) return r;
+  if (r && typeof r.message === "string" && r.message) return r.message;
+  return "abort";
 }
 
 async function runTask(ctx) {
-  const { manifest, task, st, routing, slot, state, baseDir, plan, opts, entry } = ctx;
+  const { manifest, task, st, routing, slot, state, baseDir, plan, opts, entry, runDir, signal } = ctx;
   const startMs = Date.now();
   const wtDir = st.worktree;
   const logPath = st.logPath;
@@ -1100,6 +1190,43 @@ async function runTask(ctx) {
     } catch {}
   };
   const elapsed = () => Math.max(0, Math.round((Date.now() - startMs) / 1000));
+  const resultPath = path.join(runDir || path.dirname(logPath), "results", `${task.id}.result.json`);
+  try {
+    fs.mkdirSync(path.dirname(resultPath), { recursive: true });
+    if (fs.existsSync(resultPath)) fs.rmSync(resultPath, { force: true });
+  } catch {}
+  let cancelledReason = null;
+  let child = null;
+  const cancelReasonNow = () => {
+    if (!cancelledReason && signal && signal.aborted) {
+      cancelledReason = abortReasonText(signal);
+    }
+    return cancelledReason;
+  };
+  const onAbort = () => {
+    const reason = abortReasonText(signal);
+    if (!cancelledReason) cancelledReason = reason;
+    if (child) {
+      try {
+        killChildProcessTree(child);
+      } catch {}
+    }
+  };
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  const cancelledResult = () => ({
+    status: "cancelled",
+    exitCode: null,
+    error: `任务被取消 (${cancelledReason || "abort"})`,
+    resultPath,
+    durationSec: elapsed(),
+  });
+  if (cancelReasonNow()) {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    return cancelledResult();
+  }
   writeLog(
     `\n===== [agent-router] START task=${task.id} wave=${st.wave} slot=${slot} cli=${routing.assignedCli} time=${nowIso()} =====\n`
   );
@@ -1142,6 +1269,9 @@ async function runTask(ctx) {
       };
     }
     writeLog(`[agent-router] worktree ready: ${wtDir} (branch ${prep.branch})\n`);
+    if (cancelReasonNow()) {
+      return cancelledResult();
+    }
 
     const args = [
       DISPATCH_SCRIPT,
@@ -1151,6 +1281,8 @@ async function runTask(ctx) {
       task.specPath,
       "--dir",
       wtDir,
+      "--result-file",
+      resultPath,
     ];
     if (opts.noCooldown) args.push("--no-cooldown");
     if (opts.noAutoTrust) args.push("--no-auto-trust");
@@ -1177,7 +1309,7 @@ async function runTask(ctx) {
 
     writeLog(`[agent-router] dispatch args: ${args.map((a) => JSON.stringify(a)).join(" ")}\n`);
 
-    const child = spawn(process.execPath, args, {
+    child = spawn(process.execPath, args, {
       cwd: baseDir,
       env: mergedEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1185,22 +1317,12 @@ async function runTask(ctx) {
       windowsHide: true,
     });
     entry.child = child;
+    if (cancelReasonNow()) onAbort();
     let tail = "";
-    let executedBy = null;
-    let speed = null;
     const consume = (chunk) => {
       const text = chunk.toString("utf8");
       writeLog(text);
       tail += text;
-      const re = /ExecutedBy=([^\s|]+)/g;
-      let m;
-      while ((m = re.exec(tail))) executedBy = m[1];
-      const speedRe = /Speed=([^|\r\n]+)/g;
-      let sm;
-      while ((sm = speedRe.exec(tail))) {
-        const v = sm[1].trim();
-        if (v) speed = v;
-      }
       if (tail.length > 8000) tail = tail.slice(-4000);
     };
     child.stdout.on("data", consume);
@@ -1213,30 +1335,32 @@ async function runTask(ctx) {
           resolve({ code: null, signal: null, error: err });
         }
       });
-      child.on("close", (code, signal) => {
+      child.on("close", (code, childSignal) => {
         if (!settled) {
           settled = true;
-          resolve({ code, signal });
+          resolve({ code, signal: childSignal });
         }
       });
     });
     entry.child = null;
+    child = null;
     writeLog(`\n===== [agent-router] END code=${exitInfo.code} signal=${exitInfo.signal || ""} time=${nowIso()} =====\n`);
     try {
       fs.closeSync(logFd);
     } catch {}
     logFd = null;
-    if (!executedBy) {
-      try {
-        const text = fs.readFileSync(logPath, "utf8");
-        const re = /ExecutedBy=([^\s|]+)/g;
-        let m;
-        while ((m = re.exec(text))) executedBy = m[1];
-      } catch {}
+    if (cancelledReason) {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      return cancelledResult();
     }
-    if (!speed) {
-      speed = extractSpeedFromLog(logPath);
-    }
+    const telemetry = extractTaskTelemetry(resultPath, logPath, tail);
+    const tf = telemetryFields(telemetry);
+    const executedBy = telemetry.executedBy || null;
+    const speed = telemetry.speed || null;
+    const durationSec =
+      typeof telemetry.durationSec === "number" && telemetry.durationSec >= 0
+        ? telemetry.durationSec
+        : elapsed();
     const code = exitInfo.code;
     if (code === 0) {
       let snap = { snapshotCommit: null, changedFiles: [] };
@@ -1247,14 +1371,16 @@ async function runTask(ctx) {
         snapError = `snapshot 失败: ${err.message}`;
       }
       return {
+        ...tf,
         status: "passed",
         exitCode: 0,
         executedBy,
         speed,
+        resultPath,
         snapshotCommit: snap.snapshotCommit,
         changedFiles: snap.changedFiles,
         error: snapError,
-        durationSec: elapsed(),
+        durationSec,
       };
     }
     let changedFiles = [];
@@ -1275,44 +1401,55 @@ async function runTask(ctx) {
         }
       } catch {}
       return {
+        ...tf,
         status: "scope_violation",
         exitCode: EXIT_SCOPE,
         executedBy,
+        speed,
+        resultPath,
         violations,
         changedFiles,
-        durationSec: elapsed(),
+        durationSec,
       };
     }
     if (code === 24) {
       return {
+        ...tf,
         status: "verify_failed",
         exitCode: 24,
         executedBy,
+        speed,
+        resultPath,
         changedFiles,
-        error: extractFailureReason(logPath),
-        durationSec: elapsed(),
+        error: extractFailureReason(logPath) || telemetry.reason || null,
+        durationSec,
       };
     }
     return {
+      ...tf,
       status: "failed",
       exitCode: code === null || code === undefined ? 1 : code,
       executedBy,
+      speed,
+      resultPath,
       changedFiles,
       error: exitInfo.error
         ? exitInfo.error.message
         : exitInfo.signal
           ? `worker 被信号终止: ${exitInfo.signal}`
-          : extractFailureReason(logPath),
-      durationSec: elapsed(),
+          : extractFailureReason(logPath) || telemetry.reason || null,
+      durationSec,
     };
   } catch (err) {
     return {
       status: "failed",
       exitCode: 1,
       error: (err && err.stack) || String(err),
+      resultPath,
       durationSec: elapsed(),
     };
   } finally {
+    if (signal) signal.removeEventListener("abort", onAbort);
     if (logFd) {
       try {
         fs.closeSync(logFd);
@@ -1330,13 +1467,44 @@ async function runScheduler(p) {
   const taskMap = new Map(manifest.tasks.map((t) => [t.id, t]));
   const running = new Map();
   const inFlightByCli = {};
+  const inFlightByKey = {};
   const freeSlots = [];
   for (let i = 1; i <= manifest.maxConcurrency; i++) freeSlots.push(i);
   let failFastTriggered = false;
+  const controller = new AbortController();
+  const COOLDOWN_CACHE_TTL_MS = 1000;
+  let cooldownCache = null;
+  let cooldownCacheAt = 0;
+  const getCooldowns = () => {
+    const now = Date.now();
+    if (cooldownCache && now - cooldownCacheAt < COOLDOWN_CACHE_TTL_MS) {
+      return cooldownCache;
+    }
+    let data = {};
+    try {
+      data = dispatch.loadCooldowns(cooldownFile) || {};
+    } catch {
+      data = {};
+    }
+    cooldownCache = data;
+    cooldownCacheAt = now;
+    return data;
+  };
+  const invalidateCooldownCache = () => {
+    cooldownCache = null;
+    cooldownCacheAt = 0;
+  };
+  const triggerFailFastAbort = (reason) => {
+    if (controller.signal.aborted) return;
+    controller.abort(reason || "failFast");
+  };
 
   const sigHandler = () => {
+    try {
+      triggerFailFastAbort("SIGINT/SIGTERM");
+    } catch {}
     for (const entry of running.values()) {
-      if (entry.child) killChildTree(entry.child);
+      if (entry.child) killChildProcessTree(entry.child);
     }
     for (const st of Object.values(state.tasks)) {
       if (st.status === "running") {
@@ -1380,7 +1548,7 @@ async function runScheduler(p) {
   try {
     while (true) {
       skipPropagate();
-      const cooldowns = dispatch.loadCooldowns(cooldownFile);
+      const cooldowns = getCooldowns();
       if (!failFastTriggered) {
         let stopLaunch = false;
         for (const waveIds of plan.waves) {
@@ -1404,10 +1572,15 @@ async function runScheduler(p) {
               maxPerCli: manifest.maxPerCli,
               cliDistribution: manifest.cliDistribution,
               profile: task.profile || manifest.profile,
+              inFlightByKey,
             });
             if (!routing.ready) continue;
             const slot = freeSlots.shift();
             inFlightByCli[routing.assignedCli] = (inFlightByCli[routing.assignedCli] || 0) + 1;
+            const assignedKey = routing.assignedKey || null;
+            if (assignedKey) {
+              inFlightByKey[assignedKey] = (inFlightByKey[assignedKey] || 0) + 1;
+            }
             st.status = "running";
             st.slot = slot;
             st.assignedCli = routing.assignedCli;
@@ -1427,11 +1600,15 @@ async function runScheduler(p) {
                 0,
                 (inFlightByCli[routing.assignedCli] || 0) - 1
               );
+              if (assignedKey) {
+                inFlightByKey[assignedKey] = Math.max(0, (inFlightByKey[assignedKey] || 0) - 1);
+              }
               if (!freeSlots.includes(slot)) {
                 freeSlots.push(slot);
                 freeSlots.sort((a, b) => a - b);
               }
               running.delete(id);
+              invalidateCooldownCache();
             };
             const promise = runTask({
               manifest,
@@ -1445,21 +1622,47 @@ async function runScheduler(p) {
               baseDir,
               plan,
               runDir,
+              signal: controller.signal,
               entry,
             })
               .then((res) => {
+                const prevTerminal =
+                  st.status === "passed" || FAIL_TERMINAL.has(st.status);
                 st.endedAt = nowIso();
-                st.durationSec = res.durationSec;
+                if (res.durationSec !== undefined) st.durationSec = res.durationSec;
                 st.exitCode = res.exitCode === undefined ? null : res.exitCode;
-                st.status = res.status;
+                if (!prevTerminal) st.status = res.status;
                 if (res.executedBy) st.executedBy = res.executedBy;
                 if (res.speed) st.speed = res.speed;
                 if (res.changedFiles) st.changedFiles = res.changedFiles;
                 if (res.snapshotCommit !== undefined) st.snapshotCommit = res.snapshotCommit;
                 if (res.violations) st.violations = res.violations;
                 if (res.conflicts) st.conflicts = res.conflicts;
+                if (res.resultPath) st.resultPath = res.resultPath;
+                for (const key of [
+                  "model",
+                  "logicalModel",
+                  "effort",
+                  "context",
+                  "inputTokens",
+                  "outputTokens",
+                  "speedTokPerSec",
+                  "speedMode",
+                  "reason",
+                  "fallbackCount",
+                ]) {
+                  if (res[key] !== undefined) st[key] = res[key];
+                }
                 if (res.error) st.error = res.error;
-                if (res.status !== "passed" && manifest.failFast) failFastTriggered = true;
+                if (res.status !== "passed" && manifest.failFast) {
+                  if (!failFastTriggered) {
+                    failFastTriggered = true;
+                    triggerFailFastAbort("failFast");
+                    console.log(
+                      `[Wave ${st.wave}][FAIL-FAST] ${id} 失败，立即中止全部在飞任务`
+                    );
+                  }
+                }
                 release();
                 saveState(runDir, state);
                 const tag = statusTag(res.status);
@@ -1487,7 +1690,12 @@ async function runScheduler(p) {
                 st.error = (err && err.stack) || String(err);
                 st.endedAt = nowIso();
                 st.durationSec = 0;
-                if (manifest.failFast) failFastTriggered = true;
+                if (manifest.failFast) {
+                  if (!failFastTriggered) {
+                    failFastTriggered = true;
+                    triggerFailFastAbort("failFast");
+                  }
+                }
                 release();
                 saveState(runDir, state);
                 console.log(`[Wave ${st.wave}][FAIL] ${id} (${err && err.message})`);
@@ -1595,6 +1803,7 @@ function initTaskState(manifest, plan, runId, runDir, task) {
     worktree: path.join(manifest.worktreeRoot, runId, task.id),
     branch: `agent-router/${runId}/${task.id}`,
     logPath: path.join(runDir, `${task.id}.log`),
+    resultPath: path.join(runDir, "results", `${task.id}.result.json`),
     startedAt: null,
     endedAt: null,
     durationSec: null,
@@ -2052,6 +2261,8 @@ module.exports = {
   extractFailureReason,
   parseSpeedFromText,
   extractSpeedFromLog,
+  extractTaskTelemetry,
+  readTaskResultFile,
   preflightBatchClis,
   captureTaskSnapshot,
   prepareTaskWorktree,

@@ -9,13 +9,33 @@ const path = require("node:path");
 
 const SKILL_DIR = path.resolve(__dirname, "..");
 const trustManager = require("./trust-manager.js");
-
-const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
-
-const PLATFORM_COOLDOWN_RE =
-  /(unauthorized|401|403|forbidden|insufficient|balance|credit|subscription|package|not available in your plan|ENOENT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|No API key|not_ready|invalid_api_key|authentication_error|Authentication failed|Your API key has expired|cmdc login|cmd login|qodercli login|pricingUrl|"error_code":"112")/i;
-
+const {
+  isPlainObject,
+  sleepSync,
+  writeJsonAtomic,
+  killChildProcessTree,
+  checkBinExists,
+  escapeCmdArg,
+  unwrapNpmCmdShim,
+  resolveSpawnSpec,
+} = require("./lib/utils.js");
+const {
+  DEFAULT_QUOTA_RE,
+  PLATFORM_COOLDOWN_RE,
+  PSEUDO_SUCCESS_RE,
+  UNKNOWN_OPTION_RE,
+  isStructuredJsonSuccess,
+  isStructuredJsonError,
+  isPseudoSuccessError,
+} = require("./lib/errors.js");
+const {
+  DEFAULT_METRICS_FILE,
+  appendMetric,
+  parseSinceDuration,
+  readMetrics,
+  aggregateMetrics,
+  formatMetricsReport,
+} = require("./lib/metrics.js");
 const TIER_RANK = { free: 0, low: 1, mid: 2, high: 3 };
 const EFFORT_DOWNGRADE = { max: "xhigh", xhigh: "high", high: "medium", medium: "low", low: "low" };
 const EFFORT_RANK = { off: 0, none: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
@@ -91,10 +111,6 @@ function clampEffortToSupported(effort, supportedEfforts) {
     }
   }
   return min;
-}
-
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
 }
 
 function deepMerge(base, override) {
@@ -292,6 +308,8 @@ function parseArgs(argv) {
     "--batch-status": (v) => (args.batchStatus = v),
     "--batch-check-conflicts": (v) => (args.batchCheckConflicts = v),
     "--batch-cleanup": (v) => (args.batchCleanup = v),
+    "--result-file": (v) => (args.resultFile = v),
+    "--since": (v) => (args.since = v),
   };
   const boolFlags = {
     "--help": () => (args.help = true),
@@ -308,6 +326,8 @@ function parseArgs(argv) {
     "--scope-warn": () => (args.scopeWarn = true),
     "--allow-dirty-base": () => (args.allowDirtyBase = true),
     "--force": () => (args.force = true),
+    "--stats": () => (args.stats = true),
+    "--json": () => (args.json = true),
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -643,22 +663,54 @@ function resolveRuntimeStreamArgs(args, adapter, opts) {
   const safeOpts = opts || {};
   const format = adapter && adapter.streamOutputFormat;
   if (safeOpts.noProgress || safeOpts.dryRun || !format) return list;
+  const extraArgs = Array.isArray(adapter && adapter.streamExtraArgs)
+    ? adapter.streamExtraArgs.filter((a) => typeof a === "string" && a.length > 0)
+    : [];
   const out = [];
+  let insertAfterIdx = -1;
   for (let i = 0; i < list.length; i++) {
     const cur = list[i];
     const next = list[i + 1];
     if ((cur === "--output-format" || cur === "-o") && next === "json") {
       out.push(cur, format);
+      insertAfterIdx = out.length;
       i++;
     } else if (cur === "--output-format=json") {
       out.push(`--output-format=${format}`);
+      insertAfterIdx = out.length;
     } else if (cur === "-o=json") {
       out.push(`-o=${format}`);
+      insertAfterIdx = out.length;
     } else {
       out.push(cur);
     }
   }
+  if (extraArgs.length > 0) {
+    const toInsert = extraArgs.filter((flag) => !out.includes(flag));
+    if (toInsert.length > 0) {
+      if (insertAfterIdx >= 0) {
+        out.splice(insertAfterIdx, 0, ...toInsert);
+      } else {
+        const sepIdx = out.indexOf("--");
+        if (sepIdx >= 0) out.splice(sepIdx, 0, ...toInsert);
+        else out.push(...toInsert);
+      }
+    }
+  }
   return out;
+}
+
+const CJK_FULLWIDTH_RE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/g;
+
+function estimateTokensFromText(text, customCharsPerToken) {
+  if (typeof text !== "string" || text.length === 0) return 0;
+  if (Number.isFinite(customCharsPerToken) && customCharsPerToken > 0) {
+    return text.length / customCharsPerToken;
+  }
+  const cjkMatches = text.match(CJK_FULLWIDTH_RE);
+  const cjkCount = cjkMatches ? cjkMatches.length : 0;
+  const otherCount = text.length - cjkCount;
+  return cjkCount / 1.5 + otherCount / 4;
 }
 
 function toFiniteNumber(v) {
@@ -681,7 +733,10 @@ function extractUsageNumbers(u) {
       : u.outputTokens !== undefined ? u.outputTokens
         : u.completion_tokens !== undefined ? u.completion_tokens
           : u.completionTokens !== undefined ? u.completionTokens
-            : u.output
+            : u.output !== undefined ? u.output
+              : u.reasoning !== undefined ? u.reasoning
+                : u.reasoning_tokens !== undefined ? u.reasoning_tokens
+                  : u.reasoningTokens
   );
   const out = {};
   if (inputTokens !== undefined) out.inputTokens = inputTokens;
@@ -689,13 +744,37 @@ function extractUsageNumbers(u) {
   return out;
 }
 
+function serializeModelPayload(value) {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 function extractContentText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   let out = "";
   for (const block of content) {
-    if (typeof block === "string") out += block;
-    else if (isPlainObject(block) && typeof block.text === "string") out += block.text;
+    if (typeof block === "string") {
+      out += block;
+    } else if (isPlainObject(block)) {
+      if (typeof block.text === "string") out += block.text;
+      if (typeof block.thinking === "string") out += block.thinking;
+      if (typeof block.reasoning === "string") out += block.reasoning;
+      if (typeof block.reasoning_content === "string") out += block.reasoning_content;
+      const bType = String(block.type || "");
+      if (bType === "tool_use" || bType === "function_call" || bType === "tool-call") {
+        if (block.input !== undefined) out += serializeModelPayload(block.input);
+        else if (block.arguments !== undefined) out += serializeModelPayload(block.arguments);
+      }
+    }
   }
   return out;
 }
@@ -703,16 +782,45 @@ function extractContentText(content) {
 function extractDeltaText(container) {
   if (!isPlainObject(container)) return "";
   const d = container.delta;
-  if (typeof d === "string") return d;
+  if (typeof d === "string" && d) return d;
   if (isPlainObject(d)) {
-    if (typeof d.text === "string") return d.text;
-    if (typeof d.content === "string") return d.content;
+    if (typeof d.text === "string" && d.text) return d.text;
+    if (typeof d.thinking === "string" && d.thinking) return d.thinking;
+    if (typeof d.reasoning === "string" && d.reasoning) return d.reasoning;
+    if (typeof d.reasoning_content === "string" && d.reasoning_content) return d.reasoning_content;
+    if (typeof d.partial_json === "string" && d.partial_json) return d.partial_json;
+    if (typeof d.content === "string" && d.content) return d.content;
+    if (typeof d.arguments === "string" && d.arguments) return d.arguments;
+  }
+  if (isPlainObject(container.assistantMessageEvent)) {
+    const ame = container.assistantMessageEvent;
+    const nestedAme = extractDeltaText(ame);
+    if (nestedAme) return nestedAme;
+    if (typeof ame.text === "string" && ame.text) return ame.text;
+    if (typeof ame.thinking === "string" && ame.thinking) return ame.thinking;
   }
   if (isPlainObject(container.event) && container !== container.event) {
     const nested = extractDeltaText(container.event);
     if (nested) return nested;
   }
   return "";
+}
+
+function extractModelUsageTotals(modelUsage) {
+  if (!isPlainObject(modelUsage)) return {};
+  let sumIn = 0;
+  let sumOut = 0;
+  let hasIn = false;
+  let hasOut = false;
+  for (const entry of Object.values(modelUsage)) {
+    const u = extractUsageNumbers(entry);
+    if (u.inputTokens !== undefined) { sumIn += u.inputTokens; hasIn = true; }
+    if (u.outputTokens !== undefined) { sumOut += u.outputTokens; hasOut = true; }
+  }
+  const out = {};
+  if (hasIn) out.inputTokens = sumIn;
+  if (hasOut) out.outputTokens = sumOut;
+  return out;
 }
 
 function extractStreamMetrics(event) {
@@ -723,31 +831,67 @@ function extractStreamMetrics(event) {
   if (!isPlainObject(ev)) return null;
   const inner = isPlainObject(ev.event) ? ev.event : null;
   const type = String(ev.type || (inner && inner.type) || "");
+  const subtype = String(ev.subtype || (inner && inner.subtype) || "");
+  const meta = isPlainObject(ev._meta) ? ev._meta : null;
+  const sessionCostUsage =
+    meta && isPlainObject(meta["codebuddy.ai/sessionCost"]) && isPlainObject(meta["codebuddy.ai/sessionCost"].total)
+      ? meta["codebuddy.ai/sessionCost"].total.usage
+      : null;
+  const turnUsageMeta =
+    meta && isPlainObject(meta["codebuddy.ai/turnUsage"]) ? meta["codebuddy.ai/turnUsage"] : null;
+  const turnUsage =
+    turnUsageMeta && isPlainObject(turnUsageMeta.total) ? turnUsageMeta.total.usage : null;
   const partTokens = isPlainObject(ev.part) && isPlainObject(ev.part.tokens)
     ? ev.part.tokens
     : isPlainObject(ev.tokens) ? ev.tokens : null;
 
   const usageCandidates = [
-    ev.usage,
-    isPlainObject(ev.message) ? ev.message.usage : null,
-    isPlainObject(ev.result) ? ev.result.usage : null,
-    isPlainObject(ev.response) ? ev.response.usage : null,
-    partTokens,
-    inner && inner.usage,
-    inner && isPlainObject(inner.message) ? inner.message.usage : null,
-    inner && isPlainObject(inner.delta) ? inner.delta.usage : null,
-    inner && isPlainObject(inner.response) ? inner.response.usage : null,
+    { u: ev.usage, source: "usage" },
+    { u: isPlainObject(ev.message) ? ev.message.usage : null, source: "message" },
+    { u: isPlainObject(ev.result) ? ev.result.usage : null, source: "result" },
+    { u: isPlainObject(ev.response) ? ev.response.usage : null, source: "response" },
+    { u: sessionCostUsage, source: "sessionCost" },
+    { u: turnUsage, source: "turnUsage" },
+    { u: partTokens, source: "partTokens" },
+    { u: inner && inner.usage, source: "inner" },
+    { u: inner && isPlainObject(inner.message) ? inner.message.usage : null, source: "innerMessage" },
+    { u: inner && isPlainObject(inner.delta) ? inner.delta.usage : null, source: "innerDelta" },
+    { u: inner && isPlainObject(inner.response) ? inner.response.usage : null, source: "innerResponse" },
   ];
   let tokens = {};
-  for (const u of usageCandidates) {
-    const found = extractUsageNumbers(u);
+  let usageSource = "";
+  for (const item of usageCandidates) {
+    const found = extractUsageNumbers(item.u);
     if (found.inputTokens !== undefined || found.outputTokens !== undefined) {
       tokens = found;
+      usageSource = item.source;
       break;
     }
   }
-  if (tokens.inputTokens === undefined && tokens.outputTokens === undefined && /usage/i.test(type)) {
+  if (
+    (tokens.outputTokens === undefined || tokens.outputTokens === 0) &&
+    isPlainObject(ev.modelUsage)
+  ) {
+    const mu = extractModelUsageTotals(ev.modelUsage);
+    if (mu.outputTokens !== undefined && mu.outputTokens > 0) {
+      tokens = {
+        ...(tokens.inputTokens !== undefined && tokens.inputTokens > 0
+          ? { inputTokens: tokens.inputTokens }
+          : mu.inputTokens !== undefined
+            ? { inputTokens: mu.inputTokens }
+            : {}),
+        outputTokens: mu.outputTokens,
+      };
+      usageSource = "modelUsage";
+    }
+  }
+  if (
+    tokens.inputTokens === undefined &&
+    tokens.outputTokens === undefined &&
+    (/usage/i.test(type) || /usage/i.test(subtype))
+  ) {
     tokens = extractUsageNumbers(ev);
+    usageSource = "topLevelUsage";
   }
 
   let inputTokens = tokens.inputTokens;
@@ -769,14 +913,47 @@ function extractStreamMetrics(event) {
   const deltaText =
     extractDeltaText(ev) ||
     (inner ? extractDeltaText(inner) : "") ||
+    (isPlainObject(ev.part) && typeof ev.part.delta === "string" ? ev.part.delta : "") ||
     (type.includes("delta") && typeof ev.text === "string" ? ev.text : "") ||
     (inner && typeof inner.text === "string" && String(inner.type || "").includes("delta") ? inner.text : "");
 
+  const isUserEvent =
+    type === "user" ||
+    (isPlainObject(ev.message) && ev.message.role === "user") ||
+    (inner && isPlainObject(inner.message) && inner.message.role === "user");
+
   let messageText = "";
-  if (isPlainObject(ev.message)) messageText = extractContentText(ev.message.content);
-  if (!messageText && Array.isArray(ev.content)) messageText = extractContentText(ev.content);
-  if (!messageText && inner && isPlainObject(inner.message)) messageText = extractContentText(inner.message.content);
-  if (!messageText && type === "result" && typeof ev.result === "string") messageText = ev.result;
+  if (!isUserEvent) {
+    if (isPlainObject(ev.message)) messageText = extractContentText(ev.message.content);
+    if (!messageText && Array.isArray(ev.content)) messageText = extractContentText(ev.content);
+    if (!messageText && inner && isPlainObject(inner.message)) messageText = extractContentText(inner.message.content);
+  }
+  if (!messageText && isPlainObject(ev.part)) {
+    const partType = String(ev.part.type || type || "");
+    if (partType === "text" || partType === "reasoning" || type === "text" || type === "reasoning") {
+      if (typeof ev.part.text === "string") messageText += ev.part.text;
+      if (typeof ev.part.reasoning === "string") messageText += ev.part.reasoning;
+    } else if (
+      (partType === "tool" || partType === "tool_use" || partType === "tool-invocation") &&
+      isPlainObject(ev.part.state) &&
+      ev.part.state.input !== undefined
+    ) {
+      messageText += serializeModelPayload(ev.part.state.input);
+    }
+  }
+  if (!messageText && isPlainObject(ev.item) && type === "item.completed") {
+    const itemType = String(ev.item.type || "");
+    if (itemType !== "command_execution" && itemType !== "tool_result") {
+      if (typeof ev.item.text === "string") messageText += ev.item.text;
+      if (Array.isArray(ev.item.content)) messageText += extractContentText(ev.item.content);
+      if (ev.item.arguments !== undefined) messageText += serializeModelPayload(ev.item.arguments);
+    }
+  }
+  if (!messageText && type === "result") {
+    if (typeof ev.result === "string") messageText = ev.result;
+    else if (isPlainObject(ev.result) && typeof ev.result.content === "string") messageText = ev.result.content;
+    else if (typeof ev.finalText === "string") messageText = ev.finalText;
+  }
 
   const turns = toFiniteNumber(
     ev.num_turns !== undefined ? ev.num_turns
@@ -785,14 +962,28 @@ function extractStreamMetrics(event) {
           : inner ? (inner.num_turns !== undefined ? inner.num_turns : inner.numTurns) : undefined
   );
 
+  const isSessionUsageUpdate =
+    usageSource === "sessionCost" ||
+    type === "usage_update" ||
+    type.includes("usage_update");
   const mode =
-    type === "result" || type === "turn.completed" || type === "agent_end"
+    type === "result" || type === "agent_end"
       ? "total"
-      : type === "usage_update" || type.includes("usage_update")
-        ? "cumulative"
-        : partTokens
-          ? "step"
+      : type === "turn.completed" || partTokens
+        ? "step"
+        : isSessionUsageUpdate
+          ? "cumulative"
           : "message";
+
+  const messageId = String(
+    ev.message_id ||
+      ev._messageId ||
+      (isPlainObject(ev.message) && ev.message.id) ||
+      (inner && isPlainObject(inner.message) && inner.message.id) ||
+      (turnUsageMeta && isPlainObject(turnUsageMeta.stage) && turnUsageMeta.stage.messageId) ||
+      ""
+  );
+  const eventId = String(ev.uuid || "");
 
   const out = {};
   if (inputTokens !== undefined) out.inputTokens = inputTokens;
@@ -805,6 +996,9 @@ function extractStreamMetrics(event) {
     messageText: { value: messageText, enumerable: false },
     mode: { value: mode, enumerable: false },
     type: { value: type, enumerable: false },
+    subtype: { value: subtype, enumerable: false },
+    messageId: { value: messageId, enumerable: false },
+    eventId: { value: eventId, enumerable: false },
   });
   if (Object.keys(out).length === 0) return null;
   return out;
@@ -814,8 +1008,8 @@ function createSpeedTracker(meta) {
   const opts = isPlainObject(meta) ? meta : typeof meta === "string" ? { label: meta } : {};
   const nowFn = typeof opts.now === "function" ? opts.now : () => Date.now();
   const startMs = Number.isFinite(opts.startMs) ? opts.startMs : nowFn();
-  const charsPerToken =
-    Number.isFinite(opts.charsPerToken) && opts.charsPerToken > 0 ? opts.charsPerToken : 4;
+  const customCharsPerToken =
+    Number.isFinite(opts.charsPerToken) && opts.charsPerToken > 0 ? opts.charsPerToken : null;
   const stream = opts.stream || opts.stderr || process.stderr;
   const writeOut =
     typeof opts.writeProgress === "function"
@@ -827,10 +1021,15 @@ function createSpeedTracker(meta) {
 
   let lineBuf = Buffer.alloc(0);
   let bytes = 0;
-  let deltaChars = 0;
-  let messageChars = 0;
-  let accInput = 0;
-  let accOutput = 0;
+  const seenEventIds = new Set();
+  const msgEstById = new Map();
+  let unkeyedDeltaTokens = 0;
+  let unkeyedBlockTokens = 0;
+  let resultFallbackTokens = 0;
+
+  const msgUsageById = new Map();
+  let unkeyedAccInput = 0;
+  let unkeyedAccOutput = 0;
   let hasAccInput = false;
   let hasAccOutput = false;
   let cumInput = 0;
@@ -841,41 +1040,153 @@ function createSpeedTracker(meta) {
   let reportedOutput = null;
   let turnCount = 0;
   let turnsFromEvent = false;
+  const seenAssistantTurnIds = new Set();
+  let firstOutputAt = null;
+  let prevDeltaAt = null;
+  let prevDeltaMsgId = null;
+  let activeStreamMs = 0;
+  let activeStreamTokens = 0;
+  const STREAM_BURST_MAX_GAP_MS = 2000;
+  const STREAM_MIN_WINDOW_MS = 200;
   let lastProgressAt = -Infinity;
   let ttyLineOpen = false;
   let timer = null;
   let finished = false;
 
-  const currentInput = () =>
-    reportedInput !== null ? reportedInput : hasAccInput ? accInput : hasCumInput ? cumInput : 0;
-  const currentOutput = () =>
-    reportedOutput !== null
-      ? reportedOutput
-      : hasAccOutput ? accOutput : hasCumOutput ? cumOutput : 0;
+  const sumMsgUsage = (field) => {
+    let total = 0;
+    for (const entry of msgUsageById.values()) total += entry[field];
+    return total;
+  };
+  const currentAccInput = () => unkeyedAccInput + sumMsgUsage("in");
+  const currentAccOutput = () => unkeyedAccOutput + sumMsgUsage("out");
+  const currentInput = () => {
+    if (reportedInput !== null && reportedInput > 0) return reportedInput;
+    const acc = hasAccInput ? currentAccInput() : 0;
+    const cum = hasCumInput ? cumInput : 0;
+    const best = Math.max(acc, cum);
+    if (best > 0) return best;
+    return reportedInput !== null ? reportedInput : 0;
+  };
+  const currentOutput = () => {
+    if (reportedOutput !== null && reportedOutput > 0) return reportedOutput;
+    const acc = hasAccOutput ? currentAccOutput() : 0;
+    const cum = hasCumOutput ? cumOutput : 0;
+    const best = Math.max(acc, cum);
+    if (best > 0) return best;
+    return reportedOutput !== null ? reportedOutput : 0;
+  };
+  const currentEstimatedTokens = () => {
+    let total = 0;
+    for (const entry of msgEstById.values()) {
+      total += Math.max(entry.deltaTokens, entry.blockTokens);
+    }
+    total += Math.max(unkeyedDeltaTokens, unkeyedBlockTokens);
+    if (total === 0 && resultFallbackTokens > 0) return resultFallbackTokens;
+    return total;
+  };
 
   function applyEvent(ev) {
     const m = extractStreamMetrics(ev);
     if (!m) return null;
     const mode = m.mode || "message";
+    const msgId = m.messageId || "";
+    const evId = m.eventId || "";
+
     if (m.inputTokens !== undefined) {
-      if (mode === "total") reportedInput = m.inputTokens;
-      else if (mode === "cumulative") { cumInput = m.inputTokens; hasCumInput = true; }
-      else { accInput += m.inputTokens; hasAccInput = true; }
+      if (mode === "total") {
+        if (m.inputTokens > 0 || reportedInput === null) reportedInput = m.inputTokens;
+      } else if (mode === "cumulative") {
+        cumInput = Math.max(cumInput, m.inputTokens);
+        hasCumInput = true;
+      } else if (mode === "message" && msgId) {
+        const entry = msgUsageById.get(msgId) || { in: 0, out: 0 };
+        entry.in = Math.max(entry.in, m.inputTokens);
+        msgUsageById.set(msgId, entry);
+        hasAccInput = true;
+      } else {
+        unkeyedAccInput += m.inputTokens;
+        hasAccInput = true;
+      }
     }
     if (m.outputTokens !== undefined) {
-      if (mode === "total") reportedOutput = m.outputTokens;
-      else if (mode === "cumulative") { cumOutput = m.outputTokens; hasCumOutput = true; }
-      else { accOutput += m.outputTokens; hasAccOutput = true; }
+      if (mode === "total") {
+        if (m.outputTokens > 0 || reportedOutput === null) reportedOutput = m.outputTokens;
+      } else if (mode === "cumulative") {
+        cumOutput = Math.max(cumOutput, m.outputTokens);
+        hasCumOutput = true;
+      } else if (mode === "message" && msgId) {
+        const entry = msgUsageById.get(msgId) || { in: 0, out: 0 };
+        entry.out = Math.max(entry.out, m.outputTokens);
+        msgUsageById.set(msgId, entry);
+        hasAccOutput = true;
+      } else {
+        unkeyedAccOutput += m.outputTokens;
+        hasAccOutput = true;
+      }
     }
-    if (m.deltaText) deltaChars += m.deltaText.length;
-    else if (m.messageText && mode === "message" && m.type === "assistant") {
-      messageChars = Math.max(messageChars, m.messageText.length);
+
+    const isDupEvent = Boolean(evId && seenEventIds.has(evId));
+    if (evId) seenEventIds.add(evId);
+    const evNow = nowFn();
+    if (
+      firstOutputAt === null &&
+      ((m.outputTokens !== undefined && m.outputTokens > 0) || Boolean(m.deltaText) || Boolean(m.messageText))
+    ) {
+      firstOutputAt = evNow;
     }
+    if (!isDupEvent) {
+      if (m.deltaText) {
+        const est = estimateTokensFromText(m.deltaText, customCharsPerToken);
+        if (msgId) {
+          const entry = msgEstById.get(msgId) || { deltaTokens: 0, blockTokens: 0 };
+          entry.deltaTokens += est;
+          msgEstById.set(msgId, entry);
+        } else {
+          unkeyedDeltaTokens += est;
+        }
+        const sameBurst =
+          prevDeltaAt !== null &&
+          (msgId === prevDeltaMsgId || (!msgId && !prevDeltaMsgId));
+        if (sameBurst) {
+          const dt = evNow - prevDeltaAt;
+          if (dt > 0 && dt <= STREAM_BURST_MAX_GAP_MS) {
+            activeStreamMs += dt;
+            activeStreamTokens += est;
+          }
+        }
+        prevDeltaAt = evNow;
+        prevDeltaMsgId = msgId;
+      } else if (m.messageText) {
+        const est = estimateTokensFromText(m.messageText, customCharsPerToken);
+        if (m.type === "result") {
+          resultFallbackTokens = Math.max(resultFallbackTokens, est);
+        } else if (msgId) {
+          const entry = msgEstById.get(msgId) || { deltaTokens: 0, blockTokens: 0 };
+          entry.blockTokens += est;
+          msgEstById.set(msgId, entry);
+        } else {
+          unkeyedBlockTokens += est;
+        }
+      }
+    }
+
     if (m.turns !== undefined) {
       turnCount = m.turns;
       turnsFromEvent = true;
-    } else if (m.type === "turn.completed" && !turnsFromEvent) {
-      turnCount += 1;
+    } else if (!turnsFromEvent) {
+      if (m.type === "turn.completed") {
+        turnCount += 1;
+      } else if (m.type === "assistant") {
+        if (msgId) {
+          if (!seenAssistantTurnIds.has(msgId)) {
+            seenAssistantTurnIds.add(msgId);
+            turnCount += 1;
+          }
+        } else {
+          turnCount += 1;
+        }
+      }
     }
     return m;
   }
@@ -894,26 +1205,46 @@ function createSpeedTracker(meta) {
     const elapsedSec = Math.max(0.001, (nowFn() - startMs) / 1000);
     const inputTokens = currentInput();
     const outputTokens = currentOutput();
+    const rawEstTokens = currentEstimatedTokens();
+    const estOutputTokens = Math.round(rawEstTokens);
     let tokensPerSec = 0;
     let speedLabel = "";
+    let speedMode = finished ? "none" : "pending";
     if (outputTokens > 0) {
       tokensPerSec = Number((outputTokens / elapsedSec).toFixed(1));
-      speedLabel = `${tokensPerSec.toFixed(1)} tok/s`;
+      speedLabel = `${tokensPerSec.toFixed(1)} token/s`;
+      speedMode = "measured";
+    } else if (rawEstTokens > 0) {
+      tokensPerSec = Number((rawEstTokens / elapsedSec).toFixed(1));
+      speedLabel = `~${tokensPerSec.toFixed(1)} token/s`;
+      speedMode = "estimated";
+    } else if (finished) {
+      tokensPerSec = 0;
+      speedLabel = "0.0 token/s";
+      speedMode = "none";
     } else {
-      const estChars = deltaChars || messageChars;
-      if (estChars > 0) {
-        tokensPerSec = Number((estChars / charsPerToken / elapsedSec).toFixed(1));
-        speedLabel = `~${tokensPerSec.toFixed(1)} tok/s`;
-      } else {
-        speedLabel = `${Math.max(0, Math.round(bytes / elapsedSec))} B/s`;
-      }
+      tokensPerSec = 0;
+      speedLabel = "-- token/s";
+      speedMode = "pending";
     }
+    const ttftSec =
+      firstOutputAt !== null
+        ? Number((Math.max(0, firstOutputAt - startMs) / 1000).toFixed(2))
+        : null;
+    const streamTokensPerSec =
+      activeStreamMs >= STREAM_MIN_WINDOW_MS && activeStreamTokens > 0
+        ? Number((activeStreamTokens / (activeStreamMs / 1000)).toFixed(1))
+        : 0;
     return {
       inputTokens,
       outputTokens,
+      estOutputTokens,
       turns: turnCount,
       tokensPerSec,
+      streamTokensPerSec,
+      ttftSec,
       speedLabel,
+      speedMode,
       bytes,
       durationSec: elapsedSec,
     };
@@ -922,7 +1253,13 @@ function createSpeedTracker(meta) {
   function progressText() {
     const s = compute();
     const tag = label ? `${label} | ` : "";
-    return `[Dispatch Progress] ${tag}OutTokens=${s.outputTokens} | Speed=${s.speedLabel} | Elapsed=${s.durationSec.toFixed(1)}s`;
+    const outDisplay =
+      s.outputTokens > 0
+        ? String(s.outputTokens)
+        : s.estOutputTokens > 0
+          ? `~${s.estOutputTokens}`
+          : "0";
+    return `[Dispatch Progress] ${tag}OutTokens=${outDisplay} | Speed=${s.speedLabel} | Elapsed=${s.durationSec.toFixed(1)}s`;
   }
 
   function tick(force = false) {
@@ -1016,25 +1353,6 @@ function createSpeedTracker(meta) {
   return api;
 }
 
-function killChildProcessTree(child) {
-  if (!child || !child.pid) return;
-  if (process.platform === "win32") {
-    try {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        shell: false,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-    } catch {}
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    try { child.kill("SIGKILL"); } catch {}
-  }
-}
-
 function runAdapterAsync(spawnSpec, execOpts) {
   const spec = spawnSpec || {};
   const opts = execOpts || {};
@@ -1045,9 +1363,23 @@ function runAdapterAsync(spawnSpec, execOpts) {
   const args = Array.isArray(spec.args) ? spec.args : [];
   const shell = spec.shell !== undefined ? Boolean(spec.shell) : Boolean(opts.shell);
   const timeoutMs = Number(opts.timeoutMs);
+  const abortSignal = opts.signal && typeof opts.signal === "object" ? opts.signal : null;
 
   return new Promise((resolve) => {
     const startedAt = Date.now();
+    if (abortSignal && abortSignal.aborted) {
+      const abortErr = new Error("Process aborted");
+      abortErr.code = "ABORT_ERR";
+      resolve({
+        status: null,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        error: abortErr,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
     let child;
     try {
       child = spawn(cmd, args, {
@@ -1056,6 +1388,7 @@ function runAdapterAsync(spawnSpec, execOpts) {
         shell,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
+        windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
         detached: process.platform !== "win32",
       });
     } catch (err) {
@@ -1077,32 +1410,61 @@ function runAdapterAsync(spawnSpec, execOpts) {
     let settled = false;
     let spawnError = null;
     let timeoutError = null;
+    let abortError = null;
     let bufferError = null;
     let timer = null;
+
+    const onAbort = () => {
+      if (settled) return;
+      abortError = new Error("Process aborted");
+      abortError.code = "ABORT_ERR";
+      killChildProcessTree(child);
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      finish(null, null);
+    };
 
     const cleanup = () => {
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
+      if (abortSignal && typeof abortSignal.removeEventListener === "function") {
+        try {
+          abortSignal.removeEventListener("abort", onAbort);
+        } catch {}
+      }
     };
 
-    const finish = (code, signal) => {
+    const finish = (code, signalName) => {
       if (settled) return;
       settled = true;
       cleanup();
-      const error = timeoutError || bufferError || spawnError || undefined;
+      const error = timeoutError || bufferError || abortError || spawnError || undefined;
       const status =
-        timeoutError || bufferError ? null : typeof code === "number" ? code : null;
+        timeoutError || bufferError || abortError
+          ? null
+          : typeof code === "number"
+            ? code
+            : null;
       resolve({
         status,
-        signal: signal || null,
+        signal: signalName || null,
         stdout,
         stderr,
         ...(error ? { error } : {}),
         durationMs: Date.now() - startedAt,
       });
     };
+
+    if (abortSignal && typeof abortSignal.addEventListener === "function") {
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+      if (abortSignal.aborted) {
+        onAbort();
+        return;
+      }
+    }
 
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       timer = setTimeout(() => {
@@ -1146,8 +1508,8 @@ function runAdapterAsync(spawnSpec, execOpts) {
       spawnError = spawnError || err;
       finish(null, null);
     });
-    child.on("close", (code, signal) => {
-      finish(code, signal);
+    child.on("close", (code, signalName) => {
+      finish(code, signalName);
     });
   });
 }
@@ -1206,12 +1568,6 @@ function loadCooldowns(filePath) {
   }
 }
 
-function sleepSync(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {}
-}
-
 function saveCooldown(filePath, key, ms) {
   let tmpPath = null;
   const cleanupTmp = () => {
@@ -1249,12 +1605,6 @@ function saveCooldown(filePath, key, ms) {
   } catch {
     cleanupTmp();
   }
-}
-
-function appendMetric(filePath, rec) {
-  try {
-    fs.appendFileSync(filePath, JSON.stringify(rec) + "\n", "utf8");
-  } catch {}
 }
 
 function normalizeRelPath(p) {
@@ -1503,22 +1853,6 @@ function getGitDirtySnapshot(cwd, ignorePaths = []) {
   return hash.digest("hex");
 }
 
-function isPseudoSuccessError(res, adapter, noFilesModified) {
-  if (!res || res.status !== 0 || res.error) return false;
-  if (noFilesModified === false) return false;
-  if (adapter && adapter.quotaErrorRegex) {
-    let re = adapter.quotaErrorRegex;
-    if (re instanceof RegExp) {
-      if (!re.flags.includes("i")) re = new RegExp(re.source, re.flags + "i");
-    } else {
-      re = new RegExp(String(re), "i");
-    }
-    const output = `${res.stdout || ""}\n${res.stderr || ""}`;
-    if (re.test(output)) return true;
-  }
-  return false;
-}
-
 function runHooks(commands, cwd, stage) {
   const list = Array.isArray(commands) ? commands : commands ? [commands] : [];
   for (const cmdStr of list) {
@@ -1530,50 +1864,6 @@ function runHooks(commands, cwd, stage) {
     }
   }
   return true;
-}
-
-function checkBinExists(bin) {
-  if (bin && fs.existsSync(bin)) {
-    try {
-      if (fs.statSync(bin).isFile()) return path.resolve(bin);
-    } catch {}
-  }
-  const checker = process.platform === "win32" ? "where" : "which";
-  const res = spawnSync(checker, [bin], { encoding: "utf8", shell: false });
-  if (res.status !== 0 || !res.stdout) return null;
-  const lines = res.stdout
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return null;
-  if (process.platform === "win32") {
-    return lines.find((line) => /\.(exe|cmd|bat|com)$/i.test(line)) || lines[0];
-  }
-  return lines[0];
-}
-
-function escapeCmdArg(arg) {
-  const s = String(arg).replace(/[\r\n]+/g, " ");
-  if (!/[\s&|<>^()%!"]/.test(s)) return s;
-  const escaped = s.replace(/"/g, '\\"').replace(/%/g, "%%");
-  return `"${escaped}"`;
-}
-
-function resolveSpawnSpec(cmd, args, platform = process.platform, binResolver = checkBinExists) {
-  if (platform !== "win32") {
-    return { cmd, args, shell: false };
-  }
-  let resolvedPath = null;
-  if (cmd && fs.existsSync(cmd)) {
-    resolvedPath = path.resolve(cmd);
-  } else if (typeof binResolver === "function") {
-    resolvedPath = binResolver(cmd);
-  }
-  if (resolvedPath && /\.(exe|com)$/i.test(resolvedPath)) {
-    return { cmd: resolvedPath, args, shell: false };
-  }
-  return { cmd, args: args.map(escapeCmdArg), shell: true };
 }
 
 function printLanes(cfg, loadedFrom) {
@@ -1737,6 +2027,8 @@ function printHelp(lanes = {}) {
     "  --list-lanes             查看已加载配置层、Commander Hints、策略与泳道回退链",
     "  --doctor                 检查配置层与各 CLI 可执行文件状态",
     "  --trust                  为当前 --dir 批量写入目录信任",
+    "  --result-file <path>     将终态结构化结果原子写入 JSON 文件",
+    "  --stats [--since <dur>]  聚合 ~/.agent-router-metrics.jsonl 指标（--json 输出 JSON，支持 24h/7d/30m/1w）",
     "  --help, -h               打印本帮助并退出 (exit 0)",
     "",
     "多波次 DAG 并发编排:",
@@ -1766,6 +2058,62 @@ async function main() {
     return 1;
   }
   const workDir = path.resolve(opts.dir || process.cwd());
+  const resultFile = opts.resultFile ? path.resolve(opts.resultFile) : null;
+  const resultBase = {
+    schemaVersion: 1,
+    ok: false,
+    exitCode: null,
+    lane: opts.lane || null,
+    profile: null,
+    cli: null,
+    logicalModel: null,
+    model: null,
+    executedBy: null,
+    effort: null,
+    context: null,
+    durationSec: 0,
+    dirtyChanged: false,
+    fallbackCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    speedTokPerSec: 0,
+    speedMode: null,
+    reason: null,
+    attempts: [],
+  };
+  const writeResult = (fields) => {
+    if (!resultFile) return;
+    const payload = { ...resultBase, ...(fields || {}) };
+    payload.schemaVersion = 1;
+    payload.ok = payload.exitCode === 0;
+    if (!Array.isArray(payload.attempts)) payload.attempts = [];
+    try {
+      writeJsonAtomic(resultFile, payload);
+    } catch (err) {
+      console.error(
+        `[Dispatch Result] 写入失败: ${err && err.message ? err.message : String(err)}`
+      );
+    }
+  };
+
+  if (opts.stats) {
+    let sinceMs = null;
+    if (opts.since !== undefined) {
+      sinceMs = parseSinceDuration(opts.since);
+      if (sinceMs === null) {
+        console.error(`参数错误: 无效的 --since 时长: ${opts.since}`);
+        writeResult({ exitCode: 1, reason: "invalid_since" });
+        return 1;
+      }
+    }
+    const records = readMetrics(DEFAULT_METRICS_FILE, sinceMs === null ? {} : { since: sinceMs });
+    const summary = aggregateMetrics(records);
+    if (opts.json) console.log(JSON.stringify(summary, null, 2));
+    else console.log(formatMetricsReport(summary));
+    writeResult({ exitCode: 0, reason: "stats" });
+    return 0;
+  }
+
   if (opts.help) {
     let lanes = {};
     try {
@@ -1775,6 +2123,7 @@ async function main() {
       lanes = (loaded.cfg && loaded.cfg.lanes) || {};
     } catch {}
     printHelp(lanes);
+    writeResult({ exitCode: 0, reason: "help" });
     return 0;
   }
   const { cfg, loadedFrom } = loadMergedConfig(workDir, opts.configPath, {
@@ -1798,23 +2147,30 @@ async function main() {
       else if (opts.batchCheckConflicts)
         code = await orchestrate.checkBatchConflicts(opts.batchCheckConflicts, opts, ctx);
       else code = await orchestrate.cleanupBatch(opts.batchCleanup, opts, ctx);
-      return typeof code === "number" ? code : 0;
+      const exitCode = typeof code === "number" ? code : 0;
+      writeResult({ exitCode, reason: "batch" });
+      return exitCode;
     } catch (err) {
       console.error((err && err.stack) || String(err));
+      writeResult({ exitCode: 1, reason: "batch_error" });
       return 1;
     }
   }
 
   if (opts.doctor) {
     runDoctor(cfg, loadedFrom);
+    writeResult({ exitCode: 0, reason: "doctor" });
     return 0;
   }
   if (opts.listLanes) {
     printLanes(cfg, loadedFrom);
+    writeResult({ exitCode: 0, reason: "list_lanes" });
     return 0;
   }
   if (opts.trust) {
-    return runTrustCommand(cfg, workDir, opts);
+    const exitCode = runTrustCommand(cfg, workDir, opts);
+    writeResult({ exitCode, reason: "trust" });
+    return exitCode;
   }
 
   const lanes = cfg.lanes || {};
@@ -1824,12 +2180,14 @@ async function main() {
         "        批处理: [--batch <manifest>] [--batch-resume <runId>] [--batch-status <runId>] [--batch-check-conflicts <runId>] [--batch-cleanup <runId>] [--allow-dirty-base] [--force]\n" +
         `可用泳道: ${Object.keys(lanes).join(", ")}`
     );
+    writeResult({ exitCode: 1, reason: "invalid_args" });
     return 1;
   }
 
   const specPath = opts.spec ? path.resolve(opts.spec) : null;
   if (specPath && !fs.existsSync(specPath)) {
     console.error(`错误: 找不到 SPEC 文件 -> ${specPath}`);
+    writeResult({ exitCode: 1, reason: "spec_not_found" });
     return 1;
   }
 
@@ -1841,12 +2199,18 @@ async function main() {
   const maxTurns = opts.turnsOverride || laneCfg.maxTurns || 25;
   const cooldownMs = (cfg.cooldownMinutes || 15) * 60 * 1000;
   const cooldownFile = path.join(os.tmpdir(), "multi-cli-agent-router-cooldown.json");
-  const metricsFile = path.join(os.homedir(), ".agent-router-metrics.jsonl");
+  const metricsFile = DEFAULT_METRICS_FILE;
   const cooldowns = opts.noCooldown ? {} : loadCooldowns(cooldownFile);
 
   const { queue, profileName, profile } = selectCandidates(laneCfg, cfg, opts, cooldowns);
   if (queue.length === 0) {
     console.error("错误: 当前筛选条件下无可用候选模型（检查 disabledClis 或 --attach 支持情况）。");
+    writeResult({
+      exitCode: 1,
+      lane: opts.lane,
+      profile: profileName || opts.profile || null,
+      reason: "no_candidates",
+    });
     return 1;
   }
 
@@ -1873,11 +2237,23 @@ async function main() {
         `  #${idx + 1} [${modelTag} | tier=${c.tier || "mid"} | effort=${effort} | ctx=${context}${ctxNote}]: ${cmd} ${args.map((a) => JSON.stringify(a)).join(" ")}`
       );
     });
+    writeResult({
+      exitCode: 0,
+      lane: opts.lane,
+      profile: profileName,
+      reason: "dry_run",
+    });
     return 0;
   }
 
   if (!opts.skipHooks && cfg.hooks && cfg.hooks.preDispatch) {
     if (!runHooks(cfg.hooks.preDispatch, workDir, "preDispatch")) {
+      writeResult({
+        exitCode: 23,
+        lane: opts.lane,
+        profile: profileName,
+        reason: "pre_dispatch_failed",
+      });
       return 23;
     }
   }
@@ -1947,17 +2323,55 @@ async function main() {
       onStdout: (text) => tracker.push(text),
     });
     const speedStats = tracker.finish();
-    const speedSuffix =
-      (speedStats.outputTokens > 0 ? ` | OutTokens=${speedStats.outputTokens}` : "") +
-      ` | Speed=${speedStats.speedLabel}`;
+    const outTokensPart =
+      speedStats.outputTokens > 0
+        ? ` | OutTokens=${speedStats.outputTokens}`
+        : speedStats.estOutputTokens > 0
+          ? ` | OutTokens=~${speedStats.estOutputTokens}`
+          : "";
+    const streamSpeedPart =
+      speedStats.streamTokensPerSec > 0
+        ? ` | StreamSpeed=~${speedStats.streamTokensPerSec.toFixed(1)} token/s`
+        : "";
+    const speedSuffix = `${outTokensPart} | Speed=${speedStats.speedLabel}${streamSpeedPart}`;
+    const speedMode =
+      speedStats.speedMode ||
+      (speedStats.outputTokens > 0
+        ? "measured"
+        : speedStats.tokensPerSec > 0
+          ? "estimated"
+          : "none");
     const metricSpeedFields = {
       inputTokens: speedStats.inputTokens,
       outputTokens: speedStats.outputTokens,
+      estOutputTokens: speedStats.estOutputTokens,
       turns: speedStats.turns,
       tokensPerSec: speedStats.tokensPerSec,
+      streamTokensPerSec: speedStats.streamTokensPerSec,
+      ttftSec: speedStats.ttftSec,
+      speedMode,
       speedLabel: speedStats.speedLabel,
     };
     const durationSec = Math.round((Date.now() - startMs) / 1000);
+    const resultAttemptFields = {
+      lane: opts.lane,
+      profile: profileName,
+      cli: candidate.cli,
+      logicalModel,
+      model: candidate.model,
+      executedBy: key,
+      effort,
+      context,
+      durationSec,
+      fallbackCount: i,
+      inputTokens: speedStats.inputTokens,
+      outputTokens: speedStats.outputTokens,
+      estOutputTokens: speedStats.estOutputTokens,
+      speedTokPerSec: speedStats.tokensPerSec,
+      streamTokensPerSec: speedStats.streamTokensPerSec,
+      ttftSec: speedStats.ttftSec,
+      speedMode,
+    };
 
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
@@ -2027,6 +2441,13 @@ async function main() {
             console.error(
               `[Dispatch Summary] SCOPE_VIOLATION (exit=26) | ExecutedBy=${key} | Model=${candidate.model} | Violations=${scopeRes.violations.join(",")}${speedSuffix}`
             );
+            writeResult({
+              ...resultAttemptFields,
+              exitCode: 26,
+              dirtyChanged: !noFilesModified,
+              reason: "scope_violation",
+              attempts: attempts.slice(),
+            });
             return 26;
           }
         }
@@ -2071,6 +2492,13 @@ async function main() {
       });
       if (!verifyOk) {
         console.error(`\n[Dispatch Summary] VERIFY_FAILED (exit=24) | ExecutedBy=${key} | Model=${candidate.model}${speedSuffix}`);
+        writeResult({
+          ...resultAttemptFields,
+          exitCode: 24,
+          dirtyChanged: !noFilesModified,
+          reason: "verify_failed",
+          attempts: attempts.slice(),
+        });
         return 24;
       }
       const warnSuffix =
@@ -2078,6 +2506,13 @@ async function main() {
       console.error(
         `\n[Dispatch Summary] SUCCESS | ExecutedBy=${key} | Model=${candidate.model} | Effort=${effort} | Context=${context} | Duration=${durationSec}s${warnSuffix}${speedSuffix}`
       );
+      writeResult({
+        ...resultAttemptFields,
+        exitCode: 0,
+        dirtyChanged: !noFilesModified,
+        reason: "success",
+        attempts: attempts.slice(),
+      });
       return 0;
     }
 
@@ -2102,23 +2537,36 @@ async function main() {
       shouldFallback = true;
     }
 
-    if (shouldFallback && i < queue.length - 1) {
+    let savedCooldownKey = null;
+    if (shouldFallback) {
       const usePlatformCooldown =
         res.error?.code === "ENOENT" || PLATFORM_COOLDOWN_RE.test(combined);
       const cooldownKey = usePlatformCooldown ? `${candidate.cli}:*` : key;
-      console.error(
-        `[Dispatch Fallback] ${key} 触发额度/套餐/启动故障，记录冷却(${cooldownKey})并切换下一候选...`
-      );
-      saveCooldown(cooldownFile, cooldownKey, cooldownMs);
-      attempts.push({
-        cli: candidate.cli,
-        logicalModel,
-        model: candidate.model,
-        status: res.status ?? 1,
-        durationSec,
-        cooldownKey,
-      });
-      continue;
+      const isLastCandidate = i >= queue.length - 1;
+      // 末级候选命中显式环境/额度故障时同样写入冷却，避免冷却状态缺失。
+      if (!isLastCandidate || isExplicitEnvFail) {
+        saveCooldown(cooldownFile, cooldownKey, cooldownMs);
+        savedCooldownKey = cooldownKey;
+      }
+      if (!isLastCandidate) {
+        console.error(
+          `[Dispatch Fallback] ${key} 触发额度/套餐/启动故障，记录冷却(${cooldownKey})并切换下一候选...`
+        );
+        attempts.push({
+          cli: candidate.cli,
+          logicalModel,
+          model: candidate.model,
+          status: res.status ?? 1,
+          durationSec,
+          cooldownKey,
+        });
+        continue;
+      }
+      if (isExplicitEnvFail) {
+        console.error(
+          `[Dispatch Cooldown] ${key} 末级候选触发环境/额度故障，记录冷却(${cooldownKey})`
+        );
+      }
     }
 
     const finalStatus = pseudoSuccess ? 1 : res.status ?? 1;
@@ -2128,7 +2576,7 @@ async function main() {
       model: candidate.model,
       status: finalStatus,
       durationSec,
-      cooldownKey: null,
+      cooldownKey: savedCooldownKey,
     });
     appendMetric(metricsFile, {
       ts: new Date().toISOString(),
@@ -2143,13 +2591,30 @@ async function main() {
       status: finalStatus,
       dirtyChanged: !noFilesModified,
       ...metricSpeedFields,
-      attempts,
+      attempts: attempts.slice(),
     });
+    const failureReason = pseudoSuccess
+      ? "pseudo_success"
+      : isTimeout
+        ? "timeout"
+        : res.error
+          ? res.error.code === "ABORT_ERR"
+            ? "aborted"
+            : res.error.code || "spawn_error"
+          : "failed";
     console.error(
       `\n[Dispatch Summary] FAILED (exit=${finalStatus}) | ExecutedBy=${key} | Model=${candidate.model} | DirtyChanged=${!noFilesModified}${pseudoSuccess ? " | 伪成功/认证或额度错误" : ""}${speedSuffix}`
     );
+    writeResult({
+      ...resultAttemptFields,
+      exitCode: finalStatus,
+      dirtyChanged: !noFilesModified,
+      reason: failureReason,
+      attempts: attempts.slice(),
+    });
     return finalStatus;
   }
+  writeResult({ exitCode: 1, lane: opts.lane, profile: profileName, reason: "no_attempt" });
   return 1;
 }
 
@@ -2158,6 +2623,7 @@ module.exports = {
   DEFAULT_OFFLOAD_LINE_THRESHOLD,
   resolveOffloadPolicy,
   resolveRuntimeStreamArgs,
+  estimateTokensFromText,
   createSpeedTracker,
   extractStreamMetrics,
   runAdapterAsync,
@@ -2186,6 +2652,23 @@ module.exports = {
   escapeCmdArg,
   getGitDirtySnapshot,
   isPseudoSuccessError,
+  DEFAULT_QUOTA_RE,
+  PLATFORM_COOLDOWN_RE,
+  PSEUDO_SUCCESS_RE,
+  UNKNOWN_OPTION_RE,
+  isStructuredJsonSuccess,
+  isStructuredJsonError,
+  isPlainObject,
+  sleepSync,
+  writeJsonAtomic,
+  killChildProcessTree,
+  unwrapNpmCmdShim,
+  DEFAULT_METRICS_FILE,
+  appendMetric,
+  parseSinceDuration,
+  readMetrics,
+  aggregateMetrics,
+  formatMetricsReport,
   runTrustCommand,
   normalizeRelPath,
   globToRegExp,

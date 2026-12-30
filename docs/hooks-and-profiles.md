@@ -49,6 +49,16 @@
 
 多波次 DAG 并发编排（`--batch`）及其 `25` / `27` 退出码的完整说明见 [parallel-dispatch.md](parallel-dispatch.md)。
 
+### 统计指标与结构化结果回传
+
+- **`--stats [--since <dur>] [--json]`**：聚合 `~/.agent-router-metrics.jsonl` 中的历史派单指标。`--since` 支持 `30m` / `24h` / `7d` / `1w` 等时长格式；`--json` 输出机器可读 JSON（也可直接运行 `npm run stats`）。示例：
+  ```bash
+  node ./skills/multi-cli-agent-router/scripts/dispatch.js --stats --since 24h
+  node ./skills/multi-cli-agent-router/scripts/dispatch.js --stats --json
+  npm run stats
+  ```
+- **`--result-file <path>`**：将本次派单终态以原子写入方式保存为结构化 JSON（`schemaVersion` / `ok` / `exitCode` / `executedBy` / `model` / `logicalModel` / `effort` / `context` / `durationSec` / `inputTokens` / `outputTokens` / `speedTokPerSec` / `speedMode` / `reason` / `fallbackCount` / `attempts` 等字段），供 `--batch` 编排器与外部脚本消费。
+
 ### 退出码速查
 
 | 退出码 | 含义 |

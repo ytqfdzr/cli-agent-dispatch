@@ -1104,19 +1104,19 @@ test("T23 orchestrate parses Speed from task logs and shows it in batch status",
     fs.writeFileSync(
       logPath,
       [
-        "[Dispatch Progress] fake1:m1 | OutTokens=10 | Speed=1.0 tok/s | Elapsed=1.0s",
-        "\u001b[0m[Dispatch Summary] SUCCESS | ExecutedBy=fake1:m1 | Model=m1 | Duration=20s | OutTokens=1240 | Speed=62.0 tok/s",
+        "[Dispatch Progress] fake1:m1 | OutTokens=10 | Speed=1.0 token/s | Elapsed=1.0s",
+        "\u001b[0m[Dispatch Summary] SUCCESS | ExecutedBy=fake1:m1 | Model=m1 | Duration=20s | OutTokens=1240 | Speed=62.0 token/s",
       ].join("\n") + "\n",
       "utf8"
     );
-    assert.equal(orchestrate.extractSpeedFromLog(logPath), "62.0 tok/s");
+    assert.equal(orchestrate.extractSpeedFromLog(logPath), "62.0 token/s");
     assert.equal(
-      orchestrate.parseSpeedFromText("... | Speed=~40.0 tok/s | next=1"),
-      "~40.0 tok/s"
+      orchestrate.parseSpeedFromText("... | Speed=~40.0 token/s | next=1"),
+      "~40.0 token/s"
     );
     assert.equal(
-      orchestrate.parseSpeedFromText("... | Speed=256 B/s"),
-      "256 B/s"
+      orchestrate.parseSpeedFromText("... | Speed=-- token/s"),
+      "-- token/s"
     );
 
     const state = {
@@ -1132,7 +1132,7 @@ test("T23 orchestrate parses Speed from task logs and shows it in batch status",
           wave: 1,
           status: "passed",
           executedBy: "fake1:m1",
-          speed: "62.0 tok/s",
+          speed: "62.0 token/s",
           exitCode: 0,
           changedFiles: [],
           durationSec: 20,
@@ -1153,8 +1153,179 @@ test("T23 orchestrate parses Speed from task logs and shows it in batch status",
     }
     const out = lines.join("\n");
     assert.ok(out.includes("Speed"), out);
-    assert.ok(out.includes("62.0 tok/s"), out);
+    assert.ok(out.includes("62.0 token/s"), out);
   } finally {
     rmTmp(tmpRoot);
   }
+});
+// ---------------------------------------------------------------------------
+// T26: structured --result-file, failFast cancellation, hotspot routing
+// ---------------------------------------------------------------------------
+
+test("T26 structured result file is consumed and missing result falls back to log regex", () => {
+  const tmpRoot = mkTmpRoot("result-file");
+  try {
+    const { cfgPath } = writeConfig(tmpRoot);
+    const repoDir = path.join(tmpRoot, "repo");
+    initRepo(repoDir);
+    const planPath = writePlan(tmpRoot, {
+      tasks: { t1: { files: { "src/t1/a.txt": "ok\n" } } },
+    });
+    const s1 = writeSpec(tmpRoot, "t1");
+    const manifest = writeManifest(tmpRoot, "result", {
+      name: "result",
+      maxConcurrency: 2,
+      env: { MOCK_PLAN: planPath, MOCK_RECORD_DIR: path.join(tmpRoot, "records") },
+      tasks: [
+        {
+          id: "t1",
+          spec: s1,
+          lane: "t19-main",
+          writablePaths: ["src/t1/**"],
+          env: { MOCK_TASK_ID: "{taskId}", ROS_DOMAIN_ID: "{slot}" },
+        },
+      ],
+    });
+    const res = runCli(tmpRoot, repoDir, cfgPath, ["--batch", manifest]);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const runId = findRunIds(repoDir)[0];
+    const state = readState(repoDir, runId);
+    const t1 = state.tasks.t1;
+    assert.equal(t1.status, "passed");
+    assert.equal(t1.executedBy, "cli1:model-a");
+    assert.equal(t1.model, "model-a");
+    assert.equal(t1.logicalModel, "model-a");
+    assert.ok(t1.resultPath, "resultPath recorded in state");
+    assert.equal(fs.existsSync(t1.resultPath), true);
+    const resultJson = JSON.parse(fs.readFileSync(t1.resultPath, "utf8"));
+    assert.equal(resultJson.schemaVersion, 1);
+    assert.equal(resultJson.exitCode, 0);
+    assert.equal(resultJson.executedBy, "cli1:model-a");
+
+    // Pure unit: structured JSON preferred over log text.
+    const structuredPath = path.join(tmpRoot, "structured.result.json");
+    fs.writeFileSync(
+      structuredPath,
+      JSON.stringify({
+        executedBy: "cliX:mA",
+        model: "mA",
+        logicalModel: "mA-logical",
+        effort: "high",
+        context: "200k",
+        durationSec: 7,
+        inputTokens: 120,
+        outputTokens: 45,
+        speedTokPerSec: 12.5,
+        speedMode: "measured",
+        reason: null,
+        fallbackCount: 1,
+      }),
+      "utf8"
+    );
+    const unitLog = path.join(tmpRoot, "unit.log");
+    fs.writeFileSync(
+      unitLog,
+      "[Dispatch Summary] SUCCESS | ExecutedBy=cliY:mB | Speed=99.0 tok/s\n",
+      "utf8"
+    );
+    const tStruct = orchestrate.extractTaskTelemetry(structuredPath, unitLog);
+    assert.equal(tStruct.executedBy, "cliX:mA");
+    assert.equal(tStruct.logicalModel, "mA-logical");
+    assert.equal(tStruct.inputTokens, 120);
+    assert.equal(tStruct.outputTokens, 45);
+    assert.equal(tStruct.speedTokPerSec, 12.5);
+    assert.equal(tStruct.speedMode, "measured");
+    assert.equal(tStruct.speed, "12.5 tok/s");
+    assert.equal(tStruct.durationSec, 7);
+    assert.equal(tStruct.fallbackCount, 1);
+
+    // Missing result file -> fallback to log regex.
+    const tFallback = orchestrate.extractTaskTelemetry(
+      path.join(tmpRoot, "missing.result.json"),
+      unitLog
+    );
+    assert.equal(tFallback.executedBy, "cliY:mB");
+    assert.equal(tFallback.speed, "99.0 tok/s");
+  } finally {
+    rmTmp(tmpRoot);
+  }
+});
+
+test("T26 failFast aborts in-flight slow task and marks it cancelled", () => {
+  const tmpRoot = mkTmpRoot("failfast");
+  try {
+    const { cfgPath } = writeConfig(tmpRoot);
+    const repoDir = path.join(tmpRoot, "repo");
+    initRepo(repoDir);
+    const planPath = writePlan(tmpRoot, {
+      tasks: {
+        fast: { failAlways: true },
+        slow: { sleepMs: 12000, files: { "src/slow/a.txt": "never\n" } },
+      },
+    });
+    const s1 = writeSpec(tmpRoot, "ff");
+    const manifest = writeManifest(tmpRoot, "failfast", {
+      name: "failfast",
+      maxConcurrency: 2,
+      maxPerCli: 1,
+      cliDistribution: "spread",
+      failFast: true,
+      env: { MOCK_PLAN: planPath, MOCK_RECORD_DIR: path.join(tmpRoot, "records") },
+      tasks: [
+        {
+          id: "fast",
+          spec: s1,
+          lane: "t19-main",
+          writablePaths: ["src/fast/**"],
+          env: { MOCK_TASK_ID: "{taskId}", ROS_DOMAIN_ID: "{slot}" },
+        },
+        {
+          id: "slow",
+          spec: s1,
+          lane: "t19-main",
+          writablePaths: ["src/slow/**"],
+          env: { MOCK_TASK_ID: "{taskId}", ROS_DOMAIN_ID: "{slot}" },
+        },
+      ],
+    });
+    const startedAt = Date.now();
+    const res = runCli(tmpRoot, repoDir, cfgPath, ["--batch", manifest]);
+    const wallMs = Date.now() - startedAt;
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    assert.ok(wallMs < 10000, `failFast should cancel slow task quickly, took ${wallMs}ms`);
+    const runId = findRunIds(repoDir)[0];
+    const state = readState(repoDir, runId);
+    assert.equal(state.tasks.fast.status, "failed");
+    assert.equal(state.tasks.slow.status, "cancelled");
+    assert.match(state.tasks.slow.error || "", /failFast/);
+    assert.equal(
+      readRecords(tmpRoot, "slow").some((r) => r.phase === "done"),
+      false
+    );
+  } finally {
+    rmTmp(tmpRoot);
+  }
+});
+
+test("T26 selectSpreadRouting avoids cli:model hotspot when CLI loads tie", () => {
+  const cfg = unitCfg();
+  const task = { id: "t", lane: "laneA" };
+  const opts = { maxPerCli: 2, cliDistribution: "spread" };
+  const rHot = orchestrate.selectSpreadRouting(
+    task,
+    cfg,
+    {},
+    { cli1: 1, cli2: 1, cli3: 1 },
+    {
+      ...opts,
+      inFlightByKey: { "cli1:model-a": 1, "cli2:model-a": 0, "cli3:model-a": 0 },
+    }
+  );
+  assert.equal(rHot.ready, true);
+  assert.equal(rHot.assignedCli, "cli2");
+  assert.equal(rHot.assignedKey, "cli2:model-a");
+
+  const rPlain = orchestrate.selectSpreadRouting(task, cfg, {}, { cli1: 1, cli2: 1, cli3: 1 }, opts);
+  assert.equal(rPlain.assignedCli, "cli1");
+  assert.equal(rPlain.assignedKey, "cli1:model-a");
 });

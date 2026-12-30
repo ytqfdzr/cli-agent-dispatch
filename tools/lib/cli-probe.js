@@ -8,128 +8,24 @@ const path = require("node:path");
 const {
   resolveAdapterModel,
   buildAdapterCommand,
-  resolveSpawnSpec,
 } = require("../../skills/multi-cli-agent-router/scripts/dispatch.js");
+const {
+  DEFAULT_QUOTA_RE,
+  PSEUDO_SUCCESS_RE,
+  UNKNOWN_OPTION_RE,
+  isStructuredJsonSuccess,
+  isStructuredJsonError,
+} = require("../../skills/multi-cli-agent-router/scripts/lib/errors.js");
+const {
+  isPlainObject,
+  killChildProcessTree: killProcessTree,
+  resolveSpawnSpec,
+} = require("../../skills/multi-cli-agent-router/scripts/lib/utils.js");
 const trustManager = require("./trust-manager.js");
 
 const PROBE_PROMPT = "Reply with OK only. Do not modify files or invoke tools.";
 const DEFAULT_PROBE_TIMEOUT_MS = 45000;
 const PRESENCE_TIMEOUT_MS = 5000;
-
-const UNKNOWN_OPTION_RE =
-  /(unknown option|unrecognized option|unknown flag|invalid option|unknown argument|not recognized)/i;
-const DEFAULT_QUOTA_RE =
-  /(429|rate[_ -]?limit|quota|insufficient|balance|credit|exceeded|unauthorized|401|403|forbidden|not available in your plan|unsupported model|model not found|subscription|package|service unavailable|502|503|ECONNRESET|ETIMEDOUT|认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
-const PSEUDO_SUCCESS_RE =
-  /(认证失败|文件夹未被信任|CODEARTS_CLI_AK|CODEARTS_CLI_SK|Not logged in|authentication failed|unauthorized|rate[_ -]?limit|quota exceeded|insufficient (?:balance|credit|quota)|not available in your plan|unsupported model|model not found|auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|model_not_supported|model_deprecated|provider\.no-route|Model unavailable|Variant unavailable|unrecognized_model|There's an issue with the selected model|No API key|"stopReason":"error"|invalid_request_error|"type":"turn\.failed"|Your API key has expired|cmdc login|cmd login|unknown model|"subtype":"error"|"stopReason":"run_error"|"type":"run_error"|Unknown effort|has no adjustable reasoning effort|qodercli login|pricingUrl|"error_code":"112")/i;
-
-function isStructuredJsonSuccess(stdoutText) {
-  const trimmed = String(stdoutText || "").trim();
-  if (!trimmed) return false;
-  const resultOutcome = (item) => {
-    if (!isPlainObject(item) || item.type !== "result") return null;
-    if (
-      item.subtype === "error" ||
-      item.is_error === true ||
-      Boolean(item.error) ||
-      Boolean(item.api_error_status)
-    ) {
-      return false;
-    }
-    if (
-      item.subtype === "success" &&
-      item.is_error !== true &&
-      !item.error &&
-      !item.api_error_status
-    ) {
-      return true;
-    }
-    return null;
-  };
-
-  if (trimmed[0] === "[" || trimmed[0] === "{") {
-    try {
-      const parsed = JSON.parse(trimmed);
-      const items = Array.isArray(parsed) ? parsed : [parsed];
-      let hasResultSuccess = false;
-      for (let i = items.length - 1; i >= 0; i--) {
-        const item = items[i];
-        if (!isPlainObject(item)) continue;
-        const outcome = resultOutcome(item);
-        if (outcome === false) return false;
-        if (outcome === true) {
-          hasResultSuccess = true;
-          continue;
-        }
-      }
-      return hasResultSuccess;
-    } catch {}
-  }
-  // NDJSON event stream fallback (e.g. CodeArts / OpenCode / Pi / CommandCode mixed output)
-  let hasStopFinish = false;
-  let hasPiAgentSuccess = false;
-  let hasCodexTurnCompleted = false;
-  let hasResultSuccess = false;
-  for (const rawLine of trimmed.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    let item;
-    try {
-      item = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isPlainObject(item)) continue;
-    const outcome = resultOutcome(item);
-    if (outcome === false) return false;
-    if (outcome === true) {
-      hasResultSuccess = true;
-      continue;
-    }
-    if (
-      item.type === "event" &&
-      isPlainObject(item.event) &&
-      (item.event.type === "run_error" ||
-        (item.event.type === "run_end" &&
-          isPlainObject(item.event.result) &&
-          item.event.result.stopReason === "run_error"))
-    ) {
-      return false;
-    }
-    if (item.type === "error") return false;
-    if (item.type === "turn.failed") return false;
-    if (item.type === "turn.completed") hasCodexTurnCompleted = true;
-    if (
-      item.type === "message_end" &&
-      isPlainObject(item.message) &&
-      item.message.stopReason === "error"
-    ) {
-      return false;
-    }
-    if (item.type === "agent_end" && Array.isArray(item.messages) && item.messages.length > 0) {
-      const last = item.messages[item.messages.length - 1];
-      if (isPlainObject(last)) {
-        if (last.stopReason === "error") return false;
-        if (
-          last.stopReason === "stop" ||
-          last.stopReason === "end_turn" ||
-          last.stopReason === "length"
-        ) {
-          hasPiAgentSuccess = true;
-        }
-      }
-    }
-    if (item.type === "step_finish" && isPlainObject(item.part) && item.part.reason === "stop") {
-      hasStopFinish = true;
-    }
-  }
-  return (
-    hasStopFinish ||
-    hasPiAgentSuccess ||
-    hasCodexTurnCompleted ||
-    hasResultSuccess
-  );
-}
 
 const ADAPTER_PRESETS = {
   opencode: {
@@ -166,6 +62,7 @@ const ADAPTER_PRESETS = {
     contextFlag: "--context-window",
     attachFlag: "",
     positionalPrompt: false,
+    streamOutputFormat: "stream-json",
     quotaErrorRegex: "",
     sampleModel: "deepseek-v4.1-flash",
   },
@@ -192,6 +89,7 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "--attachment",
     positionalPrompt: false,
+    streamOutputFormat: "stream-json",
     quotaErrorRegex:
       "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
     sampleModel: "DeepSeek-Flash",
@@ -219,6 +117,7 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "--attachment",
     positionalPrompt: false,
+    streamOutputFormat: "stream-json",
     quotaErrorRegex:
       "(Not logged in|qodercli login|pricingUrl|\"error_code\":\"112\"|\"is_error\":true|\"subtype\":\"error_during_execution\"|quota|rate[_ -]?limit|insufficient|unauthorized|401|403|429)",
     sampleModel: "DeepSeek-Flash",
@@ -263,6 +162,7 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "",
     positionalPrompt: false,
+    streamOutputFormat: "stream-json",
     quotaErrorRegex:
       "(auth_unavailable|doubao login|无法连接身份验证服务|不支持此模型|\"is_error\":true|\"subtype\":\"error_during_execution\")",
     sampleModel: "person-deepseek-v4-1-flash-261017",
@@ -288,6 +188,8 @@ const ADAPTER_PRESETS = {
     contextFlag: "",
     attachFlag: "",
     positionalPrompt: true,
+    streamOutputFormat: "stream-json",
+    streamExtraArgs: ["--verbose"],
     quotaErrorRegex:
       "(unrecognized_model|There's an issue with the selected model|\"is_error\":true|authentication_error|rate[_ -]?limit|overloaded_error|insufficient|429)",
     sampleModel: "sonnet",
@@ -423,10 +325,6 @@ const ADAPTER_PRESETS = {
   },
 };
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function checkCliPresence(bin, opts = {}) {
   if (!bin || typeof bin !== "string") {
     return {
@@ -476,11 +374,11 @@ function checkCliPresence(bin, opts = {}) {
   }
 
   let version = "";
-  const isBatchScript = /\.(cmd|bat)$/i.test(resolvedPath);
-  const versionCmd = isBatchScript && /\s/.test(resolvedPath) ? `"${resolvedPath}"` : resolvedPath;
-  const ver = spawnSync(versionCmd, ["--version"], {
+  const verSpec = resolveSpawnSpec(resolvedPath, ["--version"]);
+  const ver = spawnSync(verSpec.cmd, verSpec.args, {
     encoding: "utf8",
-    shell: isBatchScript,
+    shell: verSpec.shell,
+    windowsVerbatimArguments: Boolean(verSpec.windowsVerbatimArguments),
     timeout: versionTimeoutMs,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -496,27 +394,6 @@ function checkCliPresence(bin, opts = {}) {
     }
   }
   return { exists: true, resolvedPath, version, error: null };
-}
-
-function killProcessTree(child) {
-  if (!child || !child.pid) return;
-  if (process.platform === "win32") {
-    try {
-      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        shell: false,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-    } catch {}
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    try {
-      child.kill("SIGKILL");
-    } catch {}
-  }
 }
 
 function makeSnippet(text) {
@@ -682,10 +559,12 @@ async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {})
         } else if (exitCode === 0 && !spawnError) {
           const customRegexes = quotaRegexes.slice(1);
           const jsonSuccess = isStructuredJsonSuccess(stdout);
+          const jsonError = isStructuredJsonError(stdout);
           const hitPseudo =
-            !jsonSuccess &&
-            (PSEUDO_SUCCESS_RE.test(combined) ||
-              customRegexes.some((re) => re.test(combined)));
+            jsonError ||
+            (!jsonSuccess &&
+              (PSEUDO_SUCCESS_RE.test(combined) ||
+                customRegexes.some((re) => re.test(combined))));
           if (hitPseudo) {
             status = "WARN";
             reason =
@@ -745,6 +624,7 @@ async function probeAdapterHeadless(adapterName, adapter, probeModel, opts = {})
           cwd: probeDir,
           stdio: ["ignore", "pipe", "pipe"],
           shell: spawnSpec.shell,
+          windowsVerbatimArguments: Boolean(spawnSpec.windowsVerbatimArguments),
           windowsHide: true,
         });
       } catch (err) {

@@ -1301,3 +1301,63 @@ test("TUI Tab 4 confirm warns when target directory does not exist on disk", () 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// T26: backup before mutate + PID-aware lock recovery
+// ---------------------------------------------------------------------------
+
+test("T26 existing config gets .bak backup before mutation while new config does not", () => {
+  const { root, homeDir, workDir } = setupDirs("trust-backup-");
+  try {
+    // New file: no .bak should be produced.
+    let entries = tm.buildTrustEntries({}, workDir, homeDir);
+    const codearts = findEntry(entries, "codearts");
+    assert.equal(tm.applyTrustForCli(codearts, workDir, { homeDir }).status, "OK");
+    assert.equal(fs.existsSync(`${codearts.configPath}.bak`), false);
+
+    // Existing non-empty file: .bak preserves bytes before mutation.
+    const cbPath = path.join(homeDir, ".codebuddy", "settings.json");
+    writeJson(cbPath, { model: "keep", trustedDirectories: [] });
+    const beforeApply = fs.readFileSync(cbPath, "utf8");
+    entries = tm.buildTrustEntries({}, workDir, homeDir);
+    const codebuddy = findEntry(entries, "codebuddy");
+    assert.equal(tm.applyTrustForCli(codebuddy, workDir, { homeDir }).status, "OK");
+    assert.equal(fs.existsSync(`${cbPath}.bak`), true);
+    assert.equal(fs.readFileSync(`${cbPath}.bak`, "utf8"), beforeApply);
+
+    // removeTrustForCli also backs up content immediately before removal.
+    const beforeRemove = fs.readFileSync(cbPath, "utf8");
+    entries = tm.buildTrustEntries({}, workDir, homeDir);
+    const codebuddy2 = findEntry(entries, "codebuddy");
+    assert.equal(tm.removeTrustForCli(codebuddy2, workDir, { homeDir }).status, "OK");
+    assert.equal(fs.readFileSync(`${cbPath}.bak`, "utf8"), beforeRemove);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("T26 withFileLock reclaims dead PID lock but does not delete live PID lock", () => {
+  const { root } = setupDirs("trust-lockpid-");
+  try {
+    const target = path.join(root, "lock-target.json");
+    const lockPath = `${target}.lock`;
+
+    // Dead PID lock is reclaimed even when mtime is fresh.
+    const dead = require("node:child_process").spawnSync(process.execPath, ["-e", ""]);
+    assert.ok(Number.isInteger(dead.pid) && dead.pid > 0);
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: dead.pid, ts: Date.now() }), "utf8");
+    const value = tm.withFileLock(target, () => "reclaimed");
+    assert.equal(value, "reclaimed");
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Live PID lock (current process) must not be reclaimed; wait times out.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
+    const oldTime = new Date(Date.now() - 60000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    assert.throws(() => tm.withFileLock(target, () => "should-not-run"), /超时/);
+    assert.equal(fs.existsSync(lockPath), true);
+    fs.rmSync(lockPath, { force: true });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

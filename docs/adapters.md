@@ -69,6 +69,10 @@
 
 - 默认安装路径为 `%USERPROFILE%\.codeartsdoer\installers\codearts.cmd`。
 - 将该目录加入 `PATH`（或直接在适配器 `bin` 中填写命令名并确保 `PATH` 可见），即可在任意目录执行 `codearts`。Windows 下 `.cmd` 包装脚本由路由器的 `resolveSpawnSpec` 自动转为 shell 调用并转义参数。
+- **Windows 三级 `resolveSpawnSpec` 调度**：
+  1. `.exe` / `.com`：直接以 `shell: false` 启动，无额外包装开销；
+  2. npm 标准 `.cmd` shim（仅包含 `_prog` / `dp0` / `PATHEXT` 变量）：自动剥壳并直连 `node <entry.js> ...`（优先同目录 `node.exe`，否则 `process.execPath`），避免 `cmd.exe` 中间层与 `DEP0190` 告警；
+  3. 自定义 `.cmd` / `.bat`：统一走 `%ComSpec% /d /s /c "<quoted line>"`（`windowsVerbatimArguments: true`、`shell: false`），参数按 cmd 规则转义（引号、`%` 等），同样不触发 `DEP0190`。
 
 ### 4.2 无头入口与权限模式
 

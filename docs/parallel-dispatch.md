@@ -32,6 +32,8 @@ Manifest JSON ──▶ 校验 & Kahn 拓扑排序 ──▶ 分波次 (wave 1..
    - 用 `--batch-check-conflicts <runId>` 检查跨任务文件重叠与模拟合并冲突；
    - 确认后再人工 cherry-pick / merge 到目标分支，并用 `--batch-cleanup <runId>` 清理。
 8. **中断与续跑**：`Ctrl+C`（SIGINT/SIGTERM）会终止全部活跃子进程、把运行中任务标记为 `cancelled` 并原子落盘，退出码 `130`；随后可 `--batch-resume <runId>` 续跑。状态与日志保存在 `<baseDir>/.specs/.runs/<runId>/state.json` 与 `<taskId>.log`。
+9. **结构化结果回传**：编排器为每个任务分配独立结果文件 `<runDir>/results/<taskId>.result.json`，并在启动 `dispatch.js` 时自动追加 `--result-file <resultPath>`。任务结束后优先解析该 JSON，提取 `executedBy` / `model` / `logicalModel` / `effort` / `context` / `durationSec` / `inputTokens` / `outputTokens` / `speedTokPerSec` / `speedMode` / `reason` / `fallbackCount` 写入任务状态；若结果文件缺失或解析失败（如自定义 mock runner），自动回退到日志正则解析（`ExecutedBy=` / `Speed=`），保持完全向后兼容。
+10. **`failFast` 立即取消在飞任务**：当 `failFast: true` 且某任务进入失败终态时，编排器立即 abort 共享 `AbortController`，对全部在飞子进程调用 `killChildProcessTree` 强制终止（含子进程树），将其标记为 `cancelled`（`error` 含 `failFast`），并等待清理退出；尚未启动的 `pending` 任务同样记为 `cancelled`，已落盘的终态不会被覆盖。
 
 ---
 

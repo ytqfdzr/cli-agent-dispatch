@@ -148,7 +148,7 @@ agent-router --lane main --spec .specs/T1-auth.md --exclude-cli codebuddy --excl
 # 轻量只读侦察（免创建 SPEC 文件，免费模型自动免受全局 cliPriority 挤占）
 agent-router --lane scout --prompt "扫描 src/ 目录并提取核心入口文件路径与行号"
 
-# 干跑预览完整回退链与实际渲染命令（正式运行时在 stderr 实时展示 tok/s 速度，--no-progress 可关闭）
+# 干跑预览完整回退链与实际渲染命令（正式运行时在 stderr 实时展示 token/s 速度，--no-progress 可关闭）
 agent-router --lane main --spec .specs/T1-auth.md --dry-run
 
 # 多波次 DAG 并发：干跑预览波次 / 路由 / {slot} 环境（范例为 ROS 2 Python + C++ 3 波次菱形 DAG）
